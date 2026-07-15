@@ -1,0 +1,25 @@
+client_id = "9f72af103079225b6d3c5093a450f6a6b"
+name = "migration-master-connector"
+
+application_url = "https://shopify.migrationmaster.online"
+
+embedded = true
+
+[access_scopes]
+scopes = "read_content,read_products,read_files"
+
+[webhooks]
+api_version = "2026-10"
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/app/uninstalled"
+  topics = ["app/uninstalled"]
+
+[auth]
+redirect_urls = [
+  "https://shopify.migrationmaster.online/api/auth/callback"
+]
+
+[build]
+include_config_on_deploy = true
+automatically_update_urls_on_dev = true
