@@ -22,4 +22,5 @@ redirect_urls = [
 
 [build]
 automatically_update_urls_on_dev = false
-ate_urls_on_dev = false
+update_urls_on_dev = false
+include_config_on_deploy = true
