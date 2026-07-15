@@ -4,35 +4,50 @@ import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const { session } = await authenticate.admin(request);
+  try {
+    console.log("OAuth callback started");
 
-  const url = new URL(request.url);
+    const { session } = await authenticate.admin(request);
+    console.log("Authenticated:", session.shop);
 
-  const state = url.searchParams.get("state");
+    const url = new URL(request.url);
+    const state = url.searchParams.get("state");
 
-  if (!state) {
-    throw new Response("Missing state", {
-      status: 400,
-    });
+    console.log("State:", state);
+
+    if (!state) {
+      throw new Error("Missing state");
+    }
+
+    const decoded = JSON.parse(Buffer.from(state, "base64url").toString());
+
+    console.log("Decoded:", decoded);
+
+    const response = await fetch(
+      "https://migrationmaster.online/api/shopify/connected",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-connector-secret": process.env.CONNECTOR_SECRET ?? "",
+        },
+        body: JSON.stringify({
+          userId: decoded.userId,
+          shopDomain: session.shop,
+          accessToken: session.accessToken,
+          scope: session.scope,
+        }),
+      },
+    );
+
+    console.log("SaaS status:", response.status);
+    console.log("SaaS body:", await response.text());
+
+    return redirect(`https://migrationmaster.online/dashboard/${session.shop}`);
+  } catch (err) {
+    console.error("OAuth callback failed:", err);
+    throw err;
   }
-
-  const decoded = JSON.parse(Buffer.from(state, "base64url").toString());
-
-  await fetch("https://migrationmaster.online/api/shopify/connected", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-connector-secret": process.env.CONNECTOR_SECRET!,
-    },
-    body: JSON.stringify({
-      userId: decoded.userId,
-      shopDomain: session.shop,
-      accessToken: session.accessToken,
-      scope: session.scope,
-    }),
-  });
-
-  return redirect(`https://migrationmaster.online/dashboard/${session.shop}`);
 };
 
 export const headers: HeadersFunction = (headersArgs) => {
