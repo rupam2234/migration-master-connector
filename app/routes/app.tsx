@@ -21,6 +21,8 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     LIMIT 1
   `;
 
+  let justConnected = false;
+
   if (pendingConnection.length > 0) {
     await sql`
       UPDATE shopify_connections
@@ -31,23 +33,32 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
         AND status = 'PENDING'
     `;
 
-    return redirect(
-      `https://migration.master/shopify/success?shop=${encodeURIComponent(session.shop)}`,
-    );
+    justConnected = true;
   }
 
   return {
     apiKey: process.env.SHOPIFY_API_KEY || "",
+    justConnected,
+    shop: session.shop,
   };
 };
 
 export default function App() {
-  const { apiKey } = useLoaderData<typeof loader>();
+  const { apiKey, justConnected, shop } = useLoaderData<typeof loader>();
 
   return (
     <AppProvider embedded apiKey={apiKey}>
+      {justConnected && (
+        <s-banner tone="success">
+          Shopify connected successfully.
+          <s-button href={`https://migration.master/dashboard?shop=${shop}`}>
+            Go to dashboard
+          </s-button>
+        </s-banner>
+      )}
+
       <s-app-nav>
-        <s-link href="/app">Home</s-link>
+        <s-link href="/app">Connection</s-link>
         <s-link href="/app/additional">Additional page</s-link>
       </s-app-nav>
 
