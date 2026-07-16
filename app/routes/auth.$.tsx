@@ -1,28 +1,29 @@
 import type { HeadersFunction, LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
+import sql from "../db/server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session } = await authenticate.admin(request);
 
-  const cookieHeader = request.headers.get("cookie") ?? "";
+  const connection = await sql`
+    SELECT connection_id
+    FROM shopify_connections
+    WHERE shop_domain = ${session.shop}
+      AND status = 'PENDING'
+    LIMIT 1
+  `;
 
-  const connectionId = cookieHeader
-    .split("; ")
-    .find((cookie) => cookie.startsWith("shopify_connection_id="))
-    ?.split("=")[1];
+  if (connection.length > 0) {
+    await sql`
+      UPDATE shopify_connections
+      SET status = 'CONNECTED',
+          updated_at = NOW()
+      WHERE shop_domain = ${session.shop}
+    `;
+  }
 
-  console.log("AUTH COMPLETE", {
-    shop: session.shop,
-    sessionId: session.id,
-    connectionId,
-  });
-
-  return Response.json({
-    shop: session.shop,
-    sessionId: session.id,
-    connectionId,
-  });
+  return null;
 };
 
 export const headers: HeadersFunction = (headersArgs) => {

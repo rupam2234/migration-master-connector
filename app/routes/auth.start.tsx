@@ -1,5 +1,6 @@
 import type { LoaderFunctionArgs } from "react-router";
 import { redirect } from "react-router";
+import sql from "../db/server";
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const url = new URL(request.url);
@@ -19,12 +20,26 @@ export async function loader({ request }: LoaderFunctionArgs) {
     });
   }
 
-  const response = redirect(`/auth/login?shop=${encodeURIComponent(shop)}`);
+  const normalizedShop = shop
+    .replace(/^https?:\/\//, "")
+    .replace(/\/$/, "")
+    .trim()
+    .toLowerCase();
 
-  response.headers.append(
-    "Set-Cookie",
-    `shopify_connection_id=${connectionId}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600`,
-  );
+  const connection = await sql`
+    SELECT id
+    FROM shopify_connections
+    WHERE shop_domain = ${normalizedShop}
+      AND connection_id = ${connectionId}
+      AND status = 'PENDING'
+    LIMIT 1
+  `;
 
-  return response;
+  if (connection.length === 0) {
+    throw new Response("Invalid or expired connection", {
+      status: 400,
+    });
+  }
+
+  return redirect(`/auth/login?shop=${encodeURIComponent(normalizedShop)}`);
 }
