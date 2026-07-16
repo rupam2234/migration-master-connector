@@ -6,6 +6,8 @@ import sql from "../db/server";
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session } = await authenticate.admin(request);
 
+  console.log("CALLBACK SESSION SHOP:", session.shop);
+
   const connection = await sql`
     SELECT connection_id
     FROM shopify_connections
