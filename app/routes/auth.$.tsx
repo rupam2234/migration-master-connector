@@ -1,4 +1,8 @@
-import type { HeadersFunction, LoaderFunctionArgs } from "react-router";
+import {
+  redirect,
+  type HeadersFunction,
+  type LoaderFunctionArgs,
+} from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import sql from "../db/server";
@@ -25,7 +29,9 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     `;
   }
 
-  return null;
+  return redirect(
+    `https://migrationmaster.online/shopify/success?shop=${encodeURIComponent(session.shop)}`,
+  );
 };
 
 export const headers: HeadersFunction = (headersArgs) => {
