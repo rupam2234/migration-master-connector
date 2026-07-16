@@ -1,15 +1,44 @@
-import type { HeadersFunction, LoaderFunctionArgs } from "react-router";
+import {
+  redirect,
+  type HeadersFunction,
+  type LoaderFunctionArgs,
+} from "react-router";
 import { Outlet, useLoaderData, useRouteError } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { AppProvider } from "@shopify/shopify-app-react-router/react";
 
 import { authenticate } from "../shopify.server";
+import sql from "../db/server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  await authenticate.admin(request);
+  const { session } = await authenticate.admin(request);
 
-  // eslint-disable-next-line no-undef
-  return { apiKey: process.env.SHOPIFY_API_KEY || "" };
+  const pendingConnection = await sql`
+    SELECT id
+    FROM shopify_connections
+    WHERE shop_domain = ${session.shop}
+      AND status = 'PENDING'
+    LIMIT 1
+  `;
+
+  if (pendingConnection.length > 0) {
+    await sql`
+      UPDATE shopify_connections
+      SET status = 'CONNECTED',
+          installed_at = COALESCE(installed_at, NOW()),
+          updated_at = NOW()
+      WHERE shop_domain = ${session.shop}
+        AND status = 'PENDING'
+    `;
+
+    return redirect(
+      `https://migration.master/shopify/success?shop=${encodeURIComponent(session.shop)}`,
+    );
+  }
+
+  return {
+    apiKey: process.env.SHOPIFY_API_KEY || "",
+  };
 };
 
 export default function App() {
@@ -21,12 +50,12 @@ export default function App() {
         <s-link href="/app">Home</s-link>
         <s-link href="/app/additional">Additional page</s-link>
       </s-app-nav>
+
       <Outlet />
     </AppProvider>
   );
 }
 
-// Shopify needs React Router to catch some thrown responses, so that their headers are included in the response.
 export function ErrorBoundary() {
   return boundary.error(useRouteError());
 }
