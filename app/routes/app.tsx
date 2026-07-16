@@ -1,8 +1,4 @@
-import {
-  redirect,
-  type HeadersFunction,
-  type LoaderFunctionArgs,
-} from "react-router";
+import { type HeadersFunction, type LoaderFunctionArgs } from "react-router";
 import { Outlet, useLoaderData, useRouteError } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { AppProvider } from "@shopify/shopify-app-react-router/react";
@@ -51,7 +47,7 @@ export default function App() {
       {justConnected && (
         <s-banner tone="success">
           Shopify connected successfully.
-          <s-button href={`https://migration.master/dashboard?shop=${shop}`}>
+          <s-button href={`https://migrationmaster.online/dashboard/${shop}`}>
             Go to dashboard
           </s-button>
         </s-banner>

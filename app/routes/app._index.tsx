@@ -1,10 +1,5 @@
-import { useEffect } from "react";
-import type {
-  ActionFunctionArgs,
-  HeadersFunction,
-  LoaderFunctionArgs,
-} from "react-router";
-import { useFetcher, useLoaderData } from "react-router";
+import type { HeadersFunction, LoaderFunctionArgs } from "react-router";
+import { useLoaderData } from "react-router";
 import { useAppBridge } from "@shopify/app-bridge-react";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
@@ -44,7 +39,7 @@ export default function Index() {
 
         {connected && (
           <s-button
-            href={`https://migration.master/dashboard?shop=${encodeURIComponent(shop)}`}
+            href={`https://migrationmaster.online/dashboard/${encodeURIComponent(shop)}`}
           >
             Open Migration Dashboard
           </s-button>
