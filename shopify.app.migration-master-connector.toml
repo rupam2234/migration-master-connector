@@ -17,7 +17,7 @@ api_version = "2026-10"
 
 [auth]
 redirect_urls = [
-  "https://shopify.migrationmaster.online/api/auth/callback"
+  "https://shopify.migrationmaster.online/auth/callback"
 ]
 
 [build]
