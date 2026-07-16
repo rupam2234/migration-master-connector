@@ -44,14 +44,14 @@ export default function App() {
 
   return (
     <AppProvider embedded apiKey={apiKey}>
-      {justConnected && (
+      {/* {justConnected && (
         <s-banner tone="success">
           Shopify connected successfully.
           <s-button href={`https://migrationmaster.online/dashboard/${shop}`}>
             Go to dashboard
           </s-button>
         </s-banner>
-      )}
+      )} */}
 
       <s-app-nav>
         <s-link href="/app">Connection</s-link>

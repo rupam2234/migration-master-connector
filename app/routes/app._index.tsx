@@ -32,7 +32,9 @@ export default function Index() {
         {connected ? (
           <s-banner tone="success">Shopify is connected successfully.</s-banner>
         ) : (
-          <s-banner tone="warning">Shopify is not connected.</s-banner>
+          <s-banner tone="warning">
+            Shopify is not connected. Please refresh to recheck.
+          </s-banner>
         )}
 
         <s-paragraph>Store: {shop}</s-paragraph>
