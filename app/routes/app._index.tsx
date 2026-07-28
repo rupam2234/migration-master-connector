@@ -1,4 +1,3 @@
-import { useEffect } from "react";
 import type { HeadersFunction, LoaderFunctionArgs } from "react-router";
 import { useLoaderData } from "react-router";
 import { authenticate } from "../shopify.server";
@@ -27,50 +26,37 @@ export default function Index() {
   const connected = status === "CONNECTED";
   const targetUrl = `https://migrationmaster.online/dashboard/${encodeURIComponent(shop)}`;
 
-  useEffect(() => {
-    if (connected && typeof window !== "undefined") {
-      try {
-        if (window.top && window.top !== window) {
-          window.top.location.href = targetUrl;
-        } else {
-          window.location.href = targetUrl;
-        }
-      } catch (e) {
-        window.location.href = targetUrl;
-      }
-    }
-  }, [connected, targetUrl]);
-
   return (
-    <s-page heading="Migration master connection">
+    <s-page heading="Migration Master Connection">
       <s-section heading="Connection Status">
         {connected ? (
           <>
             <s-banner tone="success">
-              Shopify connected successfully. Redirecting you to Migration Master Dashboard...
+              Shopify is connected successfully.
             </s-banner>
             <div style={{ marginTop: "16px" }}>
               <s-paragraph>
-                If you are not redirected automatically, please click below:
+                Click below to open your Migration Master Dashboard:
               </s-paragraph>
             </div>
-            <div style={{ marginTop: "12px" }}>
+            <div style={{ marginTop: "16px" }}>
               <a
                 href={targetUrl}
                 target="_top"
                 rel="noopener noreferrer"
                 style={{
                   display: "inline-block",
-                  padding: "10px 20px",
+                  padding: "12px 24px",
                   backgroundColor: "#008060",
                   color: "#ffffff",
-                  borderRadius: "4px",
+                  borderRadius: "6px",
                   textDecoration: "none",
                   fontWeight: "600",
-                  fontSize: "14px",
+                  fontSize: "15px",
+                  boxShadow: "0 2px 4px rgba(0,0,0,0.1)",
                 }}
               >
-                Open Migration Dashboard
+                Go to Migration Master Dashboard
               </a>
             </div>
           </>
@@ -80,7 +66,7 @@ export default function Index() {
           </s-banner>
         )}
 
-        <div style={{ marginTop: "16px" }}>
+        <div style={{ marginTop: "20px" }}>
           <s-paragraph>Store: {shop}</s-paragraph>
         </div>
       </s-section>
