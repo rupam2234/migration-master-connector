@@ -6,7 +6,7 @@ application_url = "https://shopify.migrationmaster.online"
 embedded = true
 
 [access_scopes]
-scopes = "read_products,write_products,read_content,write_content,read_files,read_orders,read_customers"
+scopes = "read_products,write_products,read_content,write_content,read_files,read_orders,read_customers,read_product_reviews"
 
 [webhooks]
 api_version = "2026-10"
