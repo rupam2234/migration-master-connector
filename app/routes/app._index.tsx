@@ -2,26 +2,22 @@ import type { HeadersFunction, LoaderFunctionArgs } from "react-router";
 import { useLoaderData } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
-import sql from "../db/server";
+import { getCredentialForShop } from "../services/connection/connection.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session } = await authenticate.admin(request);
 
-  const connection = await sql`
-    SELECT status
-    FROM shopify_connections
-    WHERE shop_domain = ${session.shop}
-    LIMIT 1
-  `;
+  const credential = await getCredentialForShop(session.shop);
 
   return {
     shop: session.shop,
-    status: connection[0]?.status ?? "NOT_CONNECTED",
+    status: credential?.destinationStatus ?? "NOT_CONNECTED",
+    connectionId: credential?.connectionId ?? null,
   };
 };
 
 export default function Index() {
-  const { shop, status } = useLoaderData<typeof loader>();
+  const { shop, status, connectionId } = useLoaderData<typeof loader>();
 
   const connected = status === "CONNECTED";
   const targetUrl = `https://migrationmaster.online/dashboard/${encodeURIComponent(shop)}`;
@@ -30,13 +26,26 @@ export default function Index() {
     <s-page heading="Migration Master Connection">
       <s-section heading="Connection Status">
         {connected ? (
+          <s-banner tone="success">
+            Shopify is connected to Migration Master. Content imports are
+            authorized.
+          </s-banner>
+        ) : (
+          <s-banner tone="warning">
+            Shopify is not connected. Connect this store from your Migration
+            Master dashboard.
+          </s-banner>
+        )}
+
+        <div style={{ marginTop: "20px" }}>
+          <s-paragraph>Store: {shop}</s-paragraph>
+        </div>
+
+        {connected && connectionId && (
           <>
-            <s-banner tone="success">
-              Shopify is connected successfully.
-            </s-banner>
-            <div style={{ marginTop: "16px" }}>
+            <div style={{ marginTop: "12px" }}>
               <s-paragraph>
-                Click below to open your Migration Master Dashboard:
+                Connection ID: <code>{connectionId}</code>
               </s-paragraph>
             </div>
             <div style={{ marginTop: "16px" }}>
@@ -60,15 +69,16 @@ export default function Index() {
               </a>
             </div>
           </>
-        ) : (
-          <s-banner tone="warning">
-            Shopify is not connected. Please refresh to recheck.
-          </s-banner>
         )}
+      </s-section>
 
-        <div style={{ marginTop: "20px" }}>
-          <s-paragraph>Store: {shop}</s-paragraph>
-        </div>
+      <s-section heading="How it works">
+        <s-paragraph>
+          When you connect a store from the Migration Master dashboard, a secure
+          channel is established automatically. All import requests are
+          cryptographically signed and verified by this app — no secrets are
+          ever shown to or handled by you.
+        </s-paragraph>
       </s-section>
     </s-page>
   );
