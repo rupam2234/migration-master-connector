@@ -2,83 +2,133 @@ import type { HeadersFunction, LoaderFunctionArgs } from "react-router";
 import { useLoaderData } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
-import { getCredentialForShop } from "../services/connection/connection.server";
+import {
+  getOutboundConnectionForShop,
+  getReverseChannelForShop,
+} from "../services/connection/connection.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session } = await authenticate.admin(request);
 
-  const credential = await getCredentialForShop(session.shop);
+  const [outbound, reverse] = await Promise.all([
+    getOutboundConnectionForShop(session.shop),
+    getReverseChannelForShop(session.shop),
+  ]);
 
   return {
     shop: session.shop,
-    status: credential?.destinationStatus ?? "NOT_CONNECTED",
-    connectionId: credential?.connectionId ?? null,
+    // Outbound flow (existing): Shopify data access for the SaaS.
+    outboundStatus: outbound?.status ?? "NOT_CONNECTED",
+    // Reverse flow (new): WordPress -> Shopify import channel.
+    reverseStatus: reverse?.destinationStatus ?? "NOT_CONNECTED",
+    reverseConnectionId: reverse?.connectionId ?? null,
   };
 };
 
-export default function Index() {
-  const { shop, status, connectionId } = useLoaderData<typeof loader>();
+function StatusBanner({
+  tone,
+  children,
+}: {
+  tone: "success" | "warning" | "info";
+  children: string;
+}) {
+  return <s-banner tone={tone}>{children}</s-banner>;
+}
 
-  const connected = status === "CONNECTED";
-  const targetUrl = `https://migrationmaster.online/dashboard/${encodeURIComponent(shop)}`;
+export default function Index() {
+  const { shop, outboundStatus, reverseStatus, reverseConnectionId } =
+    useLoaderData<typeof loader>();
+
+  const outboundConnected = outboundStatus === "CONNECTED";
+  const reverseConnected = reverseStatus === "CONNECTED";
+  const dashboardUrl = `https://migrationmaster.online/dashboard/${encodeURIComponent(shop)}`;
 
   return (
-    <s-page heading="Migration Master Connection">
-      <s-section heading="Connection Status">
-        {connected ? (
-          <s-banner tone="success">
-            Shopify is connected to Migration Master. Content imports are
-            authorized.
-          </s-banner>
-        ) : (
-          <s-banner tone="warning">
-            Shopify is not connected. Connect this store from your Migration
-            Master dashboard.
-          </s-banner>
-        )}
+    <s-page heading="Migration Master">
+      <s-section heading="Connection overview">
+        <s-paragraph>
+          This store is linked to Migration Master through two secure channels.
+          Manage both from your Migration Master dashboard.
+        </s-paragraph>
 
-        <div style={{ marginTop: "20px" }}>
-          <s-paragraph>Store: {shop}</s-paragraph>
-        </div>
+        <s-box paddingBlockStart="base">
+          <s-stack gap="base">
+            {/* Outbound: data access */}
+            {outboundConnected ? (
+              <StatusBanner tone="success">
+                Data access active — Migration Master can securely read this
+                store's products, pages, blogs, and files.
+              </StatusBanner>
+            ) : (
+              <StatusBanner tone="warning">
+                Data access not connected. Start the connection from your
+                Migration Master dashboard.
+              </StatusBanner>
+            )}
 
-        {connected && connectionId && (
-          <>
-            <div style={{ marginTop: "12px" }}>
-              <s-paragraph>
-                Connection ID: <code>{connectionId}</code>
-              </s-paragraph>
-            </div>
-            <div style={{ marginTop: "16px" }}>
-              <a
-                href={targetUrl}
-                target="_top"
-                rel="noopener noreferrer"
-                style={{
-                  display: "inline-block",
-                  padding: "12px 24px",
-                  backgroundColor: "#008060",
-                  color: "#ffffff",
-                  borderRadius: "6px",
-                  textDecoration: "none",
-                  fontWeight: "600",
-                  fontSize: "15px",
-                  boxShadow: "0 2px 4px rgba(0,0,0,0.1)",
-                }}
-              >
-                Go to Migration Master Dashboard
-              </a>
-            </div>
-          </>
+            {/* Reverse: content imports */}
+            {reverseConnected ? (
+              <StatusBanner tone="success">
+                Import channel active — WordPress content can be imported into
+                this store. All imports are verified and logged.
+              </StatusBanner>
+            ) : reverseStatus === "PENDING" ? (
+              <StatusBanner tone="info">
+                An import project is awaiting activation. Reopen this app after
+                connecting to finish setup.
+              </StatusBanner>
+            ) : (
+              <StatusBanner tone="info">
+                No import project yet. Create a WordPress-to-Shopify project in
+                Migration Master to enable content imports.
+              </StatusBanner>
+            )}
+          </s-stack>
+        </s-box>
+
+        <s-box paddingBlockStart="base">
+          <s-stack gap="small">
+            <s-text tone="neutral">Store</s-text>
+            <s-text>{shop}</s-text>
+            {reverseConnectionId && (
+              <>
+                <s-text tone="neutral">Import project ID</s-text>
+                <s-text>{reverseConnectionId}</s-text>
+              </>
+            )}
+          </s-stack>
+        </s-box>
+
+        {outboundConnected && (
+          <s-box paddingBlockStart="large">
+            <s-button variant="primary" href={dashboardUrl} target="_top">
+              Open Migration Master Dashboard
+            </s-button>
+          </s-box>
         )}
       </s-section>
 
-      <s-section heading="How it works">
+      <s-section slot="aside" heading="Security">
         <s-paragraph>
-          When you connect a store from the Migration Master dashboard, a secure
-          channel is established automatically. All import requests are
-          cryptographically signed and verified by this app — no secrets are
-          ever shown to or handled by you.
+          Every request between Migration Master and your store is
+          cryptographically signed and verified. Secrets are never displayed or
+          stored in your browser.
         </s-paragraph>
+      </s-section>
+
+      <s-section slot="aside" heading="Resources">
+        <s-unordered-list>
+          <s-list-item>
+            <s-link href="https://migrationmaster.online/blog" target="_top">
+              Guides & migration playbooks
+            </s-link>
+          </s-list-item>
+          <s-list-item>
+            <s-link href="https://migrationmaster.online" target="_top">
+              Migration Master home
+            </s-link>
+          </s-list-item>
+        </s-unordered-list>
       </s-section>
     </s-page>
   );

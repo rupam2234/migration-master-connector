@@ -2,37 +2,122 @@ import crypto from "node:crypto";
 import sql from "../../db/server";
 
 /**
- * Reverse-sync channel credentials.
+ * Connection services for the two Migration Master flows.
  *
- * IMPORTANT: The Migration Master SaaS and this connector SHARE the same
- * Neon database. The canonical credential lives in
- * `migration_connections.destination_credentials` (JSONB), owned by the SaaS:
+ * ── Outbound flow (existing): "Data Access" ────────────────────────────────
+ * The SaaS reads Shopify data (products, pages, blogs, …).
+ * State lives in `shopify_connections` (created by the SaaS):
+ *   status: 'PENDING' -> 'CONNECTED'
  *
- *     { "channelSecret": "mmsh_<256-bit base64url>" }
- *
- * This connector only READS that column (to verify HMAC-signed requests).
- * No shadow table and no secret delivery via URL are needed.
- *
- * The `migration_connections` row is the single source of truth for both
- * platforms of a project:
- *   source_platform='WordPress', destination_platform='Shopify',
- *   destination_address='<shop>.myshopify.com',
+ * ── Reverse flow (new): "WordPress -> Shopify imports" ─────────────────────
+ * The SaaS pushes WordPress content into the store via signed requests.
+ * State lives in `migration_connections.destination_*` (SaaS-owned, shared DB):
  *   destination_status: 'PENDING' -> 'CONNECTED'
+ *   destination_credentials.channelSecret — HMAC secret for signed requests
+ *
+ * This connector READS both tables; neither is created or altered here.
  */
 
 const UUID_RE =
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normalizeShop(shopDomain: string): string {
+    return shopDomain
+        .replace(/^https?:\/\//, "")
+        .replace(/\/$/, "")
+        .trim()
+        .toLowerCase();
+}
 
 /** Generates a cryptographically strong, URL-safe secret (256-bit entropy). */
 export function generateChannelSecret(): string {
     return crypto.randomBytes(32).toString("base64url");
 }
 
+// ════════════════════════════════════════════════════════════════════════
+// Outbound flow — shopify_connections
+// ════════════════════════════════════════════════════════════════════════
+
+export type OutboundConnection = {
+    id: number;
+    connectionId: string;
+    shopDomain: string;
+    status: string;
+};
+
+type OutboundRow = {
+    id: number;
+    connection_id: string;
+    shop_domain: string;
+    status: string;
+};
+
+/** Latest outbound (data-access) connection record for a shop. */
+export async function getOutboundConnectionForShop(
+    shopDomain: string,
+): Promise<OutboundConnection | null> {
+    const rows = await sql`
+        SELECT id, connection_id, shop_domain, status
+        FROM shopify_connections
+        WHERE shop_domain = ${normalizeShop(shopDomain)}
+        ORDER BY id DESC
+        LIMIT 1
+    `;
+
+    const row = rows[0] as OutboundRow | undefined;
+    if (!row) return null;
+
+    return {
+        id: row.id,
+        connectionId: row.connection_id,
+        shopDomain: row.shop_domain,
+        status: row.status,
+    };
+}
+
+/** Flips PENDING outbound rows to CONNECTED after OAuth completes. */
+export async function markOutboundConnected(
+    shopDomain: string,
+): Promise<boolean> {
+    const result = await sql`
+        UPDATE shopify_connections
+        SET status = 'CONNECTED',
+            installed_at = COALESCE(installed_at, NOW()),
+            updated_at = NOW()
+        WHERE shop_domain = ${normalizeShop(shopDomain)}
+          AND status = 'PENDING'
+        RETURNING id
+    `;
+
+    return result.length > 0;
+}
+
+/** Validates an outbound connect URL against a PENDING row. */
+export async function validateOutboundConnect(
+    shopDomain: string,
+    connectionId: string,
+): Promise<boolean> {
+    const rows = await sql`
+        SELECT id
+        FROM shopify_connections
+        WHERE shop_domain = ${normalizeShop(shopDomain)}
+          AND connection_id = ${connectionId}
+          AND status = 'PENDING'
+        LIMIT 1
+    `;
+
+    return rows.length > 0;
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// Reverse flow — migration_connections
+// ════════════════════════════════════════════════════════════════════════
+
 export type ChannelCredential = {
     connectionId: string;
     shopDomain: string;
     destinationStatus: string;
-    /** Null when the SaaS has not generated/stored the secret yet. */
+    /** Null until the SaaS writes destination_credentials.channelSecret. */
     secret: string | null;
 };
 
@@ -57,7 +142,7 @@ function mapRow(row: MigrationConnectionRow): ChannelCredential {
 }
 
 /**
- * Looks up the channel credential by migration connection id.
+ * Looks up the reverse-channel credential by migration connection id.
  * Used by the future HMAC middleware to verify signed SaaS requests.
  */
 export async function getCredentialByConnectionId(
@@ -80,24 +165,15 @@ export async function getCredentialByConnectionId(
     return mapRow(row);
 }
 
-/**
- * Latest Shopify-destination connection for a shop domain.
- * Used by the embedded UI to display channel status.
- */
-export async function getCredentialForShop(
+/** Latest Shopify-destination project for a shop (reverse channel status). */
+export async function getReverseChannelForShop(
     shopDomain: string,
 ): Promise<ChannelCredential | null> {
-    const normalized = shopDomain
-        .replace(/^https?:\/\//, "")
-        .replace(/\/$/, "")
-        .trim()
-        .toLowerCase();
-
     const rows = await sql`
         SELECT id, destination_address, destination_status,
                destination_credentials
         FROM migration_connections
-        WHERE LOWER(destination_address) = ${normalized}
+        WHERE LOWER(destination_address) = ${normalizeShop(shopDomain)}
           AND destination_platform = 'Shopify'
         ORDER BY created_at DESC
         LIMIT 1
@@ -109,28 +185,42 @@ export async function getCredentialForShop(
     return mapRow(row);
 }
 
-/**
- * Marks every PENDING Shopify-destination connection for a shop as CONNECTED.
- * Called after the merchant completes OAuth (embedded app load).
- */
-export async function markConnectionsConnected(
+/** Flips PENDING Shopify-destination projects to CONNECTED after OAuth. */
+export async function markReverseConnected(
     shopDomain: string,
 ): Promise<boolean> {
-    const normalized = shopDomain
-        .replace(/^https?:\/\//, "")
-        .replace(/\/$/, "")
-        .trim()
-        .toLowerCase();
-
     const result = await sql`
         UPDATE migration_connections
         SET destination_status = 'CONNECTED',
             updated_at = NOW()
-        WHERE LOWER(destination_address) = ${normalized}
+        WHERE LOWER(destination_address) = ${normalizeShop(shopDomain)}
           AND destination_platform = 'Shopify'
           AND destination_status = 'PENDING'
         RETURNING id
     `;
 
     return result.length > 0;
+}
+
+/**
+ * Validates a reverse-flow connect URL against a PENDING project row.
+ * `connectionId` must be a UUID (migration_connections primary key).
+ */
+export async function validateReverseConnect(
+    shopDomain: string,
+    connectionId: string,
+): Promise<boolean> {
+    if (!UUID_RE.test(connectionId)) return false;
+
+    const rows = await sql`
+        SELECT id
+        FROM migration_connections
+        WHERE id = ${connectionId}::uuid
+          AND LOWER(destination_address) = ${normalizeShop(shopDomain)}
+          AND destination_platform = 'Shopify'
+          AND destination_status = 'PENDING'
+        LIMIT 1
+    `;
+
+    return rows.length > 0;
 }

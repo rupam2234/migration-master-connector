@@ -1,17 +1,23 @@
 import type { LoaderFunctionArgs } from "react-router";
 import { redirect } from "react-router";
-import sql from "../db/server";
+import {
+  validateOutboundConnect,
+  validateReverseConnect,
+} from "../services/connection/connection.server";
 
 /**
  * Entry point of the "Connect Shopify" flow, launched from the Migration
- * Master dashboard. The dashboard links here with the project's connection id
- * and shop domain:
+ * Master dashboard. Supports both flows:
  *
- *   /auth/start?shop=<shop>.myshopify.com&connectionId=<migration_connections.id>
+ *   Outbound (data access):
+ *     /auth/start?shop=<shop>&connectionId=<shopify_connections.connection_id>
  *
- * The migration_connections row (shared database) is validated before the
+ *   Reverse (WordPress -> Shopify imports):
+ *     /auth/start?shop=<shop>&connectionId=<migration_connections.id UUID>
+ *
+ * The connection is validated against the appropriate table before the
  * merchant is sent through Shopify OAuth. After OAuth completes and the
- * embedded app loads, destination_status flips PENDING -> CONNECTED.
+ * embedded app loads, the matching rows flip PENDING -> CONNECTED.
  */
 export async function loader({ request }: LoaderFunctionArgs) {
   const url = new URL(request.url);
@@ -37,17 +43,13 @@ export async function loader({ request }: LoaderFunctionArgs) {
     .trim()
     .toLowerCase();
 
-  const connection = await sql`
-        SELECT id
-        FROM migration_connections
-        WHERE id = ${connectionId}::uuid
-          AND LOWER(destination_address) = ${normalizedShop}
-          AND destination_platform = 'Shopify'
-          AND destination_status = 'PENDING'
-        LIMIT 1
-    `;
+  // Try the outbound flow first, then the reverse flow. Exactly one should
+  // match; if neither does, the connect link is invalid or already used.
+  const valid =
+    (await validateOutboundConnect(normalizedShop, connectionId)) ||
+    (await validateReverseConnect(normalizedShop, connectionId));
 
-  if (connection.length === 0) {
+  if (!valid) {
     throw new Response("Invalid or expired connection", {
       status: 400,
     });
