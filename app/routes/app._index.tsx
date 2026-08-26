@@ -19,8 +19,12 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     shop: session.shop,
     // Outbound flow (existing): Shopify data access for the SaaS.
     outboundStatus: outbound?.status ?? "NOT_CONNECTED",
-    // Reverse flow (new): WordPress -> Shopify import channel.
+    // Reverse flow (new): WordPress -> Shopify import channel. The channel is
+    // only truly active when the project is CONNECTED *and* the SaaS has
+    // written destination_credentials.channelSecret — without it, signed
+    // imports cannot authenticate.
     reverseStatus: reverse?.destinationStatus ?? "NOT_CONNECTED",
+    reverseSecretConfigured: Boolean(reverse?.secret),
     reverseConnectionId: reverse?.connectionId ?? null,
   };
 };
@@ -36,11 +40,17 @@ function StatusBanner({
 }
 
 export default function Index() {
-  const { shop, outboundStatus, reverseStatus, reverseConnectionId } =
-    useLoaderData<typeof loader>();
+  const {
+    shop,
+    outboundStatus,
+    reverseStatus,
+    reverseSecretConfigured,
+    reverseConnectionId,
+  } = useLoaderData<typeof loader>();
 
   const outboundConnected = outboundStatus === "CONNECTED";
-  const reverseConnected = reverseStatus === "CONNECTED";
+  const reverseActive =
+    reverseStatus === "CONNECTED" && reverseSecretConfigured;
   const dashboardUrl = `https://migrationmaster.online/dashboard/${encodeURIComponent(shop)}`;
 
   return (
@@ -67,15 +77,21 @@ export default function Index() {
             )}
 
             {/* Reverse: content imports */}
-            {reverseConnected ? (
+            {reverseActive ? (
               <StatusBanner tone="success">
                 Import channel active — WordPress content can be imported into
                 this store. All imports are verified and logged.
               </StatusBanner>
+            ) : reverseStatus === "CONNECTED" ? (
+              <StatusBanner tone="warning">
+                Import project linked, but its signing credential is not
+                configured yet. Finish setup in Migration Master to activate
+                imports.
+              </StatusBanner>
             ) : reverseStatus === "PENDING" ? (
               <StatusBanner tone="info">
-                An import project is awaiting activation. Reopen this app after
-                connecting to finish setup.
+                An import project is awaiting connection. Click Connect Shopify
+                for this project in your Migration Master dashboard.
               </StatusBanner>
             ) : (
               <StatusBanner tone="info">

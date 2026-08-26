@@ -4,6 +4,7 @@ import {
   validateOutboundConnect,
   validateReverseConnect,
 } from "../services/connection/connection.server";
+import { mmConnectCookie } from "../services/connection/connect-cookie.server";
 
 /**
  * Entry point of the "Connect Shopify" flow, launched from the Migration
@@ -15,9 +16,10 @@ import {
  *   Reverse (WordPress -> Shopify imports):
  *     /auth/start?shop=<shop>&connectionId=<migration_connections.id UUID>
  *
- * The connection is validated against the appropriate table before the
- * merchant is sent through Shopify OAuth. After OAuth completes and the
- * embedded app loads, the matching rows flip PENDING -> CONNECTED.
+ * For the reverse flow, the validated connection id is stored in a
+ * short-lived cookie so that ONLY this explicit connect attempt flips the
+ * project to CONNECTED after OAuth completes. Merely opening the app never
+ * activates an import channel.
  */
 export async function loader({ request }: LoaderFunctionArgs) {
   const url = new URL(request.url);
@@ -45,15 +47,19 @@ export async function loader({ request }: LoaderFunctionArgs) {
 
   // Try the outbound flow first, then the reverse flow. Exactly one should
   // match; if neither does, the connect link is invalid or already used.
-  const valid =
-    (await validateOutboundConnect(normalizedShop, connectionId)) ||
-    (await validateReverseConnect(normalizedShop, connectionId));
+  if (await validateOutboundConnect(normalizedShop, connectionId)) {
+    return redirect(`/auth/login?shop=${encodeURIComponent(normalizedShop)}`);
+  }
 
-  if (!valid) {
-    throw new Response("Invalid or expired connection", {
-      status: 400,
+  if (await validateReverseConnect(normalizedShop, connectionId)) {
+    return redirect(`/auth/login?shop=${encodeURIComponent(normalizedShop)}`, {
+      headers: {
+        "Set-Cookie": await mmConnectCookie.serialize(connectionId),
+      },
     });
   }
 
-  return redirect(`/auth/login?shop=${encodeURIComponent(normalizedShop)}`);
+  throw new Response("Invalid or expired connection", {
+    status: 400,
+  });
 }

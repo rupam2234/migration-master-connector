@@ -8,28 +8,42 @@ import {
   markOutboundConnected,
   markReverseConnected,
 } from "../services/connection/connection.server";
+import { mmConnectCookie } from "../services/connection/connect-cookie.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session } = await authenticate.admin(request);
 
-  // The merchant has completed Shopify OAuth and loaded the embedded app.
-  // Flip any PENDING rows for this shop in both flows:
-  //   - outbound data access (shopify_connections)
-  //   - reverse imports (migration_connections.destination_*)
-  const [outboundConnected, reverseConnected] = await Promise.all([
-    markOutboundConnected(session.shop),
-    markReverseConnected(session.shop),
-  ]);
+  // Outbound flow: any PENDING data-access row for this shop flips after
+  // OAuth (rows are only created by an explicit connect attempt).
+  const outboundConnected = await markOutboundConnected(session.shop);
+
+  // Reverse flow: flip ONLY the specific project whose connect was started
+  // via /auth/start (intent carried in a short-lived cookie through OAuth).
+  // Merely opening the app must never activate an import channel.
+  const cookieHeader = request.headers.get("Cookie");
+  const pendingConnectionId = await mmConnectCookie.parse(cookieHeader);
+
+  let reverseConnected = false;
+  let headers: Record<string, string> | undefined;
+
+  if (typeof pendingConnectionId === "string" && pendingConnectionId) {
+    reverseConnected = await markReverseConnected(pendingConnectionId);
+    // Consume the cookie either way — one connect attempt, one activation.
+    headers = {
+      "Set-Cookie": await mmConnectCookie.serialize("", { maxAge: 0 }),
+    };
+  }
 
   return {
     apiKey: process.env.SHOPIFY_API_KEY || "",
     justConnected: outboundConnected || reverseConnected,
     shop: session.shop,
+    headers,
   };
 };
 
 export default function App() {
-  const { apiKey } = useLoaderData<typeof loader>();
+  const { apiKey, headers } = useLoaderData<typeof loader>();
 
   return (
     <AppProvider embedded apiKey={apiKey}>

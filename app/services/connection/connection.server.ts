@@ -185,17 +185,28 @@ export async function getReverseChannelForShop(
     return mapRow(row);
 }
 
-/** Flips PENDING Shopify-destination projects to CONNECTED after OAuth. */
+/**
+ * Flips a specific PENDING Shopify-destination project to CONNECTED.
+ *
+ * Called ONLY when the merchant arrived via /auth/start for this exact
+ * connection id (intent carried through OAuth in a short-lived cookie) AND
+ * the SaaS has already written destination_credentials.channelSecret. A
+ * project without a secret is not activatable — flipping it would report an
+ * active channel that cannot authenticate imports.
+ */
 export async function markReverseConnected(
-    shopDomain: string,
+    connectionId: string,
 ): Promise<boolean> {
+    if (!UUID_RE.test(connectionId)) return false;
+
     const result = await sql`
         UPDATE migration_connections
         SET destination_status = 'CONNECTED',
             updated_at = NOW()
-        WHERE LOWER(destination_address) = ${normalizeShop(shopDomain)}
+        WHERE id = ${connectionId}::uuid
           AND destination_platform = 'Shopify'
           AND destination_status = 'PENDING'
+          AND destination_credentials->>'channelSecret' IS NOT NULL
         RETURNING id
     `;
 
