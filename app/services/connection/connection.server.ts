@@ -214,6 +214,41 @@ export async function markReverseConnected(
 }
 
 /**
+ * In-app activation fallback for the reverse flow.
+ *
+ * WHY: the PENDING→CONNECTED flip normally happens when /app loads with the
+ * mm_connect intent cookie. Browsers with strict third-party-cookie rules
+ * (e.g. Safari ITP) can drop that SameSite=None cookie during the OAuth
+ * redirect chain, leaving the project stuck in PENDING even though the
+ * merchant completed the install.
+ *
+ * Clicking "Activate import channel" INSIDE the authenticated embedded admin
+ * IS an explicit merchant consent — a stronger intent signal than a cookie.
+ * Safety: only fires when EXACTLY ONE PENDING Shopify-destination project
+ * exists for this shop, so an ambiguous multi-project state can never be
+ * resolved implicitly; those still require per-project connects from the
+ * dashboard.
+ */
+export async function activateReverseChannelForShop(
+    shopDomain: string,
+): Promise<boolean> {
+    const result = await sql`
+        UPDATE migration_connections
+        SET destination_status = 'CONNECTED',
+            updated_at = NOW()
+        WHERE destination_platform = 'Shopify'
+          AND destination_status = 'PENDING'
+          AND destination_credentials->>'channelSecret' IS NOT NULL
+          AND LOWER(destination_address) = ${normalizeShop(shopDomain)}
+        RETURNING id
+    `;
+
+    // Exactly-one rule: ambiguous states stay untouched.
+    return result.length === 1;
+}
+
+
+/**
  * Validates a reverse-flow connect URL against a PENDING project row.
  * `connectionId` must be a UUID (migration_connections primary key).
  */

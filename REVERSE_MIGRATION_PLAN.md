@@ -283,14 +283,20 @@ sequenceDiagram
 > - `app/routes/app._index.tsx` — embedded UI shows channel status + Connection ID (no secret handling).
 > - `shopify_connections` (outbound flow) remains **untouched**; no new tables created (`ensure-schema.server.ts` kept as extension point).
 >
-> **SaaS-side change required:** generate the channel secret (`mmsh_…`, 256-bit) and write it into `destination_credentials.channelSecret` when creating the project's Shopify destination.
+> **Step 1b complete** (auth middleware + status endpoint):
 >
-> Remaining in Phase 1: HMAC auth middleware + `/api/mm/v1/connection/status`.
+> - `app/services/auth/verify-mm-request.server.ts` — §1.3 middleware: constant-time HMAC-SHA256 comparison over `rawBody + "." + timestamp + "." + connectionId`, ±replay window (−5 min / +60 s skew), per-connection fixed-window rate limiting, machine-readable `{ error: { code, message } }` failures, injectable connection resolver for tests.
+> - `app/routes/api.mm.v1.connection.status.tsx` — `GET /api/mm/v1/connection/status`: proves secret possession, reports channel state + Shopify session/token validity (`ACTIVE | REFRESHABLE | EXPIRED | MISSING`); never echoes the secret.
+> - Vectors: `scripts/test-mm-auth.mjs` (esbuild-bundled, DB-free via injected resolver).
+> - Activation hardening: the root embedded loader now consumes/clears the `mm_connect` cookie through RR7 `data()` response headers (a previous version stuffed the header into plain loader JSON, so it was never actually cleared); `app._index` additionally exposes a merchant-initiated **Activate import channel** POST action backed by `activateReverseChannelForShop(shop)` — a deterministic fallback when strict third-party-cookie browsers (Safari ITP) drop the intent cookie during OAuth. Exactly-one-PENDING guard prevents ambiguous multi-project shops from being flipped implicitly.
+> - Dashboard-side hand-off detection ships in the SaaS repo: `dashboard/[projects]/wp-to-shopify` polls `/api/shopify/import-connection` every 5 s while the destination is pending and refetches on window focus / visibility, so merchants no longer need a manual reload after approving in Shopify.
+>
+> **SaaS-side change SHIPPED** (migration-master repo): `POST /api/wordpress/wp-settings/set` now mints `channelSecret` (`mmsh_` + 256-bit base64url, mirroring `generateChannelSecret`) at first insert of any `destination_platform='Shopify'` row, lazily backfills legacy rows on their next save, preserves existing values across re-saves, and rotates **only** when a caller explicitly supplies its own `destination_credentials.channelSecret`. Responses strip credential-shaped keys, so the dashboard never sees secrets. The seeded value referenced during end-to-end testing is therefore superseded — fresh projects self-provision.
 
 # Milestone Checklist
 
 - [x] Phase 1a — Credential storage & lifecycle (secret column, service, embedded UI panel)
-- [ ] Phase 1b — Auth middleware, `/connection/status`
+- [x] Phase 1b — Auth middleware, `/connection/status`
 - [ ] Phase 2 — Jobs API, batch import endpoint, shared engine (throttling, per-item isolation)
 - [ ] Phase 3 — Writers: products → pages → articles → collections → customers → orders
 - [ ] Phase 4 — Embedded UI: connection panel, jobs dashboard, sync settings

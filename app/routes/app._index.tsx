@@ -1,8 +1,13 @@
-import type { HeadersFunction, LoaderFunctionArgs } from "react-router";
-import { useLoaderData } from "react-router";
+import type {
+  HeadersFunction,
+  LoaderFunctionArgs,
+  ActionFunctionArgs,
+} from "react-router";
+import { data, useFetcher, useLoaderData } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import {
+  activateReverseChannelForShop,
   getOutboundConnectionForShop,
   getReverseChannelForShop,
 } from "../services/connection/connection.server";
@@ -29,6 +34,21 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   };
 };
 
+/**
+ * Merchant-initiated activation fallback. Normally app.tsx flips the
+ * PENDING project via the mm_connect cookie; browsers with strict
+ * third-party-cookie policies can drop it mid-OAuth, so this explicit
+ * in-admin consent is the deterministic safety net (see
+ * activateReverseChannelForShop docs for the exactly-one guard).
+ */
+export async function action({ request }: ActionFunctionArgs) {
+  const { session } = await authenticate.admin(request);
+
+  const activated = await activateReverseChannelForShop(session.shop);
+
+  return data({ activated }, { status: activated ? 200 : 409 });
+}
+
 function StatusBanner({
   tone,
   children,
@@ -47,6 +67,11 @@ export default function Index() {
     reverseSecretConfigured,
     reverseConnectionId,
   } = useLoaderData<typeof loader>();
+
+  // Activation fallback (cookie may have been dropped by the browser).
+  const fetcher = useFetcher();
+  const fallbackState = (fetcher.data as { activated?: boolean } | undefined)
+    ?.activated;
 
   const outboundConnected = outboundStatus === "CONNECTED";
   const reverseActive =
@@ -90,8 +115,9 @@ export default function Index() {
               </StatusBanner>
             ) : reverseStatus === "PENDING" ? (
               <StatusBanner tone="info">
-                An import project is awaiting connection. Click Connect Shopify
-                for this project in your Migration Master dashboard.
+                {reverseSecretConfigured
+                  ? "An import project is awaiting connection. Approving access below connects it automatically."
+                  : "An import project is awaiting connection, but its signing credential is not provisioned yet. Finish setup in Migration Master first."}
               </StatusBanner>
             ) : (
               <StatusBanner tone="info">
@@ -101,6 +127,45 @@ export default function Index() {
             )}
           </s-stack>
         </s-box>
+
+        {/* Deterministic activation path: shown only while a pending,
+            fully-provisioned project exists. If the cookie survived OAuth,
+            the flip already happened server-side and this section never
+            renders because reverseStatus became CONNECTED. */}
+        {reverseStatus === "PENDING" && reverseSecretConfigured && (
+          <s-box paddingBlockStart="base">
+            <s-stack gap="small">
+              <s-text tone="neutral">
+                Connection hand-off not completed?
+              </s-text>
+              <s-text>
+                Some browsers block third-party cookies during installation.
+                Activating here confirms you want this store linked to
+                Migration Master imports.
+              </s-text>
+              {fallbackState === false ? (
+                <s-banner tone="warning">
+                  Could not activate automatically — multiple pending projects
+                  are targeting this store. Finish each one via its Connect
+                  Shopify link on the Migration Master dashboard.
+                </s-banner>
+              ) : null}
+              <s-button
+                variant="primary"
+                disabled={fetcher.state !== "idle"}
+                onClick={() => {
+                  if (fetcher.state === "idle") {
+                    fetcher.submit(null, { method: "post" });
+                  }
+                }}
+              >
+                {fetcher.state !== "idle"
+                  ? "Activating…"
+                  : "Activate import channel"}
+              </s-button>
+            </s-stack>
+          </s-box>
+        )}
 
         <s-box paddingBlockStart="base">
           <s-stack gap="small">

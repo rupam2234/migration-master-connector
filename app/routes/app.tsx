@@ -1,5 +1,10 @@
 import { type HeadersFunction, type LoaderFunctionArgs } from "react-router";
-import { Outlet, useLoaderData, useRouteError } from "react-router";
+import {
+  data,
+  Outlet,
+  useLoaderData,
+  useRouteError,
+} from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { AppProvider } from "@shopify/shopify-app-react-router/react";
 
@@ -34,16 +39,28 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     };
   }
 
-  return {
-    apiKey: process.env.SHOPIFY_API_KEY || "",
-    justConnected: outboundConnected || reverseConnected,
-    shop: session.shop,
-    headers,
-  };
+  // NOTE: headers MUST ride on a DataWithResponseInit (`data(...)`) for
+  // React Router to emit them; returning them as plain object keys sends
+  // them nowhere (previous bug — the intent cookie was never cleared).
+  return headers
+    ? data(
+        {
+          apiKey: process.env.SHOPIFY_API_KEY || "",
+          justConnected: outboundConnected || reverseConnected,
+          shop: session.shop,
+        },
+        { headers },
+      )
+    : {
+        apiKey: process.env.SHOPIFY_API_KEY || "",
+        justConnected: outboundConnected || reverseConnected,
+        shop: session.shop,
+      };
 };
 
+
 export default function App() {
-  const { apiKey, headers } = useLoaderData<typeof loader>();
+  const { apiKey } = useLoaderData<typeof loader>();
 
   return (
     <AppProvider embedded apiKey={apiKey}>
