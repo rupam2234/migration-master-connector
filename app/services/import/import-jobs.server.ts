@@ -65,10 +65,12 @@ function productInput(item: ProductInput): Record<string, unknown> {
   } else {
     input.productOptions = productOptions.map((option, index) => ({ ...option, position: index + 1 }));
     input.variants = variants.map((variant) => {
-      const attributes = Array.isArray(variant.attributes) ? variant.attributes as Array<Record<string, unknown>> : [];
+      const attributes = (Array.isArray(variant.attributes) ? variant.attributes as Array<Record<string, unknown>> : [])
+        .map((attribute) => ({ optionName: text(attribute.name), name: text(attribute.value) }))
+        .filter((attribute) => attribute.optionName && attribute.name);
       return {
         optionValues: attributes.length > 0
-          ? attributes.map((attribute) => ({ optionName: text(attribute.name), name: text(attribute.value) }))
+          ? attributes
           : [{ optionName: "Title", name: "Default Title" }],
         price: variant.price === null || variant.price === undefined ? undefined : Number(variant.price),
         compareAtPrice: variant.compareAtPrice === null || variant.compareAtPrice === undefined ? undefined : Number(variant.compareAtPrice),
