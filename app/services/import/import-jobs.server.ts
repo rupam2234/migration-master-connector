@@ -52,7 +52,9 @@ function productInput(item: ProductInput): Record<string, unknown> {
   };
 
   if (variants.length === 0) {
+    input.productOptions = [{ name: "Title", position: 1, values: [{ name: "Default Title" }] }];
     input.variants = [{
+      optionValues: [{ optionName: "Title", name: "Default Title" }],
       price: Number(payload.price ?? 0),
       compareAtPrice: payload.compareAtPrice === null || payload.compareAtPrice === undefined ? undefined : Number(payload.compareAtPrice),
       inventoryItem: { sku: text(payload.sku) || undefined, tracked: payload.manageStock === true },
