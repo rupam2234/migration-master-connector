@@ -8,7 +8,7 @@ const PRODUCT_SET = `#graphql
 mutation ImportProduct($input: ProductSetInput!, $synchronous: Boolean!) {
   productSet(input: $input, synchronous: $synchronous) {
     product { id handle title }
-    productOperation { id status }
+    productSetOperation { id status }
     userErrors { field message }
   }
 }`;
@@ -171,7 +171,7 @@ export async function processImportJob(input: {
       const result = json?.data?.productSet;
       const userErrors = result?.userErrors ?? [];
       if (json.errors?.length || userErrors.length || !result?.product?.id) {
-        throw new Error(userErrors.map((error: { message: string }) => error.message).join("; ") || json.errors?.[0]?.message || "Shopify did not return a product");
+        throw new Error(userErrors.map((error: { field?: string[]; message: string }) => `${error.field?.join(".") ? `${error.field.join(".")}: ` : ""}${error.message}`).join("; ") || json.errors?.[0]?.message || "Shopify did not return a product");
       }
 
       await db.$transaction([
