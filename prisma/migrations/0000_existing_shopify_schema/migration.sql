@@ -1,0 +1,3 @@
+-- Baseline only: the shared `shopify` schema already contains pre-existing
+-- connector/SaaS tables managed outside this Prisma migration history.
+-- No schema changes are made by this migration.
