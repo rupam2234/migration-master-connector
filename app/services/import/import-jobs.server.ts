@@ -64,16 +64,23 @@ function productInput(item: ProductInput): Record<string, unknown> {
     }];
   } else {
     input.productOptions = productOptions.map((option, index) => ({ ...option, position: index + 1 }));
-    input.variants = variants.map((variant) => ({
-      optionValues: (Array.isArray(variant.attributes) ? variant.attributes as Array<Record<string, unknown>> : [])
-        .map((attribute) => ({ optionName: text(attribute.name), name: text(attribute.value) })),
-      price: variant.price === null || variant.price === undefined ? undefined : Number(variant.price),
-      compareAtPrice: variant.compareAtPrice === null || variant.compareAtPrice === undefined ? undefined : Number(variant.compareAtPrice),
-      inventoryItem: { sku: text(variant.sku) || undefined, tracked: variant.manageStock === true },
-      ...(text(payload.inventoryLocationId) && variant.manageStock === true && variant.stockQuantity !== null && variant.stockQuantity !== undefined
-        ? { inventoryQuantities: [{ locationId: text(payload.inventoryLocationId), name: "available", quantity: Number(variant.stockQuantity) }] }
-        : {}),
-    }));
+    input.variants = variants.map((variant) => {
+      const attributes = Array.isArray(variant.attributes) ? variant.attributes as Array<Record<string, unknown>> : [];
+      return {
+        optionValues: attributes.length > 0
+          ? attributes.map((attribute) => ({ optionName: text(attribute.name), name: text(attribute.value) }))
+          : [{ optionName: "Title", name: "Default Title" }],
+        price: variant.price === null || variant.price === undefined ? undefined : Number(variant.price),
+        compareAtPrice: variant.compareAtPrice === null || variant.compareAtPrice === undefined ? undefined : Number(variant.compareAtPrice),
+        inventoryItem: { sku: text(variant.sku) || undefined, tracked: variant.manageStock === true },
+        ...(text(payload.inventoryLocationId) && variant.manageStock === true && variant.stockQuantity !== null && variant.stockQuantity !== undefined
+          ? { inventoryQuantities: [{ locationId: text(payload.inventoryLocationId), name: "available", quantity: Number(variant.stockQuantity) }] }
+          : {}),
+      };
+    });
+    if (productOptions.length === 0) {
+      input.productOptions = [{ name: "Title", position: 1, values: [{ name: "Default Title" }] }];
+    }
   }
   return input;
 }
