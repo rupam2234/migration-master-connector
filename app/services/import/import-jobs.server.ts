@@ -171,7 +171,10 @@ export async function processImportJob(input: {
       const result = json?.data?.productSet;
       const userErrors = result?.userErrors ?? [];
       if (json.errors?.length || userErrors.length || !result?.product?.id) {
-        throw new Error(userErrors.map((error: { field?: string[]; message: string }) => `${error.field?.join(".") ? `${error.field.join(".")}: ` : ""}${error.message}`).join("; ") || json.errors?.[0]?.message || "Shopify did not return a product");
+        const details = userErrors.map((error: { field?: string[]; message: string }) => `${error.field?.join(".") ? `${error.field.join(".")}: ` : ""}${error.message}`).join("; ");
+        const message = details || json.errors?.[0]?.message || "Shopify did not return a product";
+        console.error("Shopify productSet rejected product", { externalId: item.externalId, message, graphqlErrors: json.errors ?? [] });
+        throw new Error(message);
       }
 
       await db.$transaction([
