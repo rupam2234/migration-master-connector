@@ -141,6 +141,7 @@ export async function getImportJob(jobId: string, connectionId: string) {
     processed: job.processed,
     succeeded: job.succeeded,
     failed: job.failed,
+    skipped: job.skipped,
     error: job.error,
     items: job.items.map((item) => ({
       externalId: item.externalId,
@@ -167,6 +168,7 @@ export async function processImportJob(input: {
   let processed = job.processed;
   let succeeded = job.succeeded;
   let failed = job.failed;
+  let skipped = job.skipped;
 
   for (const item of job.items) {
     try {
@@ -174,8 +176,8 @@ export async function processImportJob(input: {
         where: { connectionId_resourceType_externalId: { connectionId: input.connection.connectionId, resourceType: job.resource, externalId: item.externalId } },
       });
       if (mapping) {
-        await db.importItem.update({ where: { id: item.id }, data: { status: "SUCCEEDED", shopifyId: mapping.shopifyId, attempts: { increment: 1 } } });
-        processed++; succeeded++;
+        await db.importItem.update({ where: { id: item.id }, data: { status: "SKIPPED", shopifyId: mapping.shopifyId, error: "Already imported by Migration Master", attempts: { increment: 1 } } });
+        processed++; skipped++;
         continue;
       }
 
@@ -188,8 +190,13 @@ export async function processImportJob(input: {
       const existingId = existingJson?.data?.products?.nodes?.[0]?.id;
       if (existingJson?.errors?.length) throw new Error(existingJson.errors[0]?.message ?? "Unable to check existing Shopify product");
 
+      if (existingId) {
+        await db.importItem.update({ where: { id: item.id }, data: { status: "SKIPPED", shopifyId: existingId, error: `Already available in Shopify (handle: ${handle})`, attempts: { increment: 1 } } });
+        processed++; skipped++;
+        continue;
+      }
+
       const productInputValue = productInput({ sourceId: item.externalId, payload });
-      if (existingId) productInputValue.id = existingId;
       const response = await admin.graphql(PRODUCT_SET, {
         variables: { input: productInputValue, synchronous: true },
       });
@@ -219,6 +226,6 @@ export async function processImportJob(input: {
 
   return db.importJob.update({
     where: { id: job.id },
-    data: { cursor: { increment: job.items.length }, processed, succeeded, failed, status: processed >= job.totalItems ? (failed ? "PARTIALLY_COMPLETED" : "COMPLETED") : "QUEUED" },
+    data: { cursor: { increment: job.items.length }, processed, succeeded, failed, skipped, status: processed >= job.totalItems ? (failed ? "PARTIALLY_COMPLETED" : "COMPLETED") : "QUEUED" },
   });
 }
