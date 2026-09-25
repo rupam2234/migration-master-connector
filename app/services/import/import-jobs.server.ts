@@ -13,6 +13,13 @@ mutation ImportProduct($input: ProductSetInput!, $synchronous: Boolean!) {
   }
 }`;
 
+const PRODUCT_BY_HANDLE = `#graphql
+query ExistingProductByHandle($query: String!) {
+  products(first: 1, query: $query) {
+    nodes { id }
+  }
+}`;
+
 type ProductInput = {
   sourceId: string;
   payload: Record<string, unknown>;
@@ -172,8 +179,19 @@ export async function processImportJob(input: {
         continue;
       }
 
+      const payload = item.payload as Record<string, unknown>;
+      const handle = text(payload.handle);
+      const existingResponse = handle
+        ? await admin.graphql(PRODUCT_BY_HANDLE, { variables: { query: `handle:${handle}` } })
+        : null;
+      const existingJson = existingResponse ? await existingResponse.json() as { data?: { products?: { nodes?: Array<{ id: string }> } }; errors?: Array<{ message?: string }> } : null;
+      const existingId = existingJson?.data?.products?.nodes?.[0]?.id;
+      if (existingJson?.errors?.length) throw new Error(existingJson.errors[0]?.message ?? "Unable to check existing Shopify product");
+
+      const productInputValue = productInput({ sourceId: item.externalId, payload });
+      if (existingId) productInputValue.id = existingId;
       const response = await admin.graphql(PRODUCT_SET, {
-        variables: { input: productInput({ sourceId: item.externalId, payload: item.payload as Record<string, unknown> }), synchronous: true },
+        variables: { input: productInputValue, synchronous: true },
       });
       const json = await response.json() as {
         data?: { productSet?: { product?: { id: string }; userErrors?: Array<{ message: string }> } };
