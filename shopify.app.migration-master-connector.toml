@@ -6,10 +6,10 @@ application_url = "https://shopify.migrationmaster.online"
 embedded = true
 
 [access_scopes]
-scopes = "read_products,write_products,read_content,write_content,read_files,read_orders,read_customers,read_product_reviews,read_discounts"
+scopes = "read_products,write_products,read_content,write_content,read_files,read_orders,read_customers,read_product_reviews,read_discounts,read_locations"
 
 [webhooks]
-api_version = "2026-10"
+api_version = "2026-07"
 
   [[webhooks.subscriptions]]
   uri = "/webhooks/app/uninstalled"
