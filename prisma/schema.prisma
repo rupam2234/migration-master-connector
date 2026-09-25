@@ -8,6 +8,60 @@ datasource db {
   schemas  = ["shopify"]
 }
 
+model ImportJob {
+  id           String        @id @default(uuid()) @db.Uuid
+  connectionId String        @db.Uuid
+  shop         String
+  resource     String
+  status       String        @default("QUEUED")
+  cursor       Int           @default(0)
+  totalItems   Int           @default(0)
+  processed    Int           @default(0)
+  succeeded    Int           @default(0)
+  failed       Int           @default(0)
+  error        String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  items        ImportItem[]
+
+  @@index([connectionId, createdAt])
+  @@index([shop, status])
+  @@schema("shopify")
+}
+
+model ImportItem {
+  id           String   @id @default(uuid()) @db.Uuid
+  jobId        String   @db.Uuid
+  externalId   String
+  payload      Json
+  status       String   @default("PENDING")
+  shopifyId    String?
+  error        String?
+  attempts     Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  job          ImportJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@unique([jobId, externalId])
+  @@index([jobId, status])
+  @@schema("shopify")
+}
+
+model ResourceMapping {
+  id           String   @id @default(uuid()) @db.Uuid
+  connectionId String   @db.Uuid
+  resourceType String
+  externalId   String
+  shopifyId    String
+  checksum     String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([connectionId, resourceType, externalId])
+  @@index([connectionId, resourceType])
+  @@schema("shopify")
+}
+
 model Session {
   id                  String    @id
   shop                String
