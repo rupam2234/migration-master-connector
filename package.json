@@ -18,7 +18,11 @@
     "prisma": "prisma",
     "graphql-codegen": "graphql-codegen",
     "vite": "vite",
-    "typecheck": "react-router typegen && tsc --noEmit"
+    "typecheck": "react-router typegen && tsc --noEmit",
+    "test:media": "node scripts/test-product-media.mjs",
+    "verify:schema": "node scripts/verify-admin-queries.mjs",
+    "verify": "npm run typecheck && npm run test:media && npm run verify:schema",
+    "probe:live": "node --env-file=.env.local scripts/probe-live-connector.mjs"
   },
   "type": "module",
   "engines": {

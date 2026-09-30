@@ -20,6 +20,7 @@ model ImportJob {
   succeeded    Int           @default(0)
   failed       Int           @default(0)
   skipped      Int           @default(0)
+  updated      Int           @default(0)
   error        String?
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
@@ -36,6 +37,9 @@ model ImportItem {
   externalId   String
   payload      Json
   status       String   @default("PENDING")
+  stage        String?
+  imagesExpected Int?
+  imagesAttached Int?
   shopifyId    String?
   error        String?
   attempts     Int      @default(0)

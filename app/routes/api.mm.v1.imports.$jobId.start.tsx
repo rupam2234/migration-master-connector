@@ -2,6 +2,13 @@ import type { ActionFunctionArgs } from "react-router";
 import { mmErrorResponse, verifyMmRequest } from "../services/auth/verify-mm-request.server";
 import { processImportJob } from "../services/import/import-jobs.server";
 
+/**
+ * Processes one bounded slice of the job and returns the job with its per-item
+ * progress, so the caller (the Migration Master SaaS) can drive the next slice
+ * and render real, step-by-step status. A whole batch is never processed inside
+ * a single request: that would outlive the serverless timeout and would only
+ * ever be reported as a final result.
+ */
 export async function action({ request, params }: ActionFunctionArgs) {
   const verification = await verifyMmRequest(request);
   if (!verification.ok) return mmErrorResponse(verification);
