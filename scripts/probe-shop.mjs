@@ -87,6 +87,28 @@ const READ_MEDIA = `#graphql
     }
   }`;
 
+const DUMP = `#graphql
+  query Dump($id: ID!) {
+    product(id: $id) {
+      id title handle status vendor productType tags
+      descriptionHtml
+      seo { title description }
+      collections(first: 20) { nodes { id title handle } }
+      metafields(first: 20, namespace: "custom") {
+        nodes { key type value }
+      }
+      variants(first: 10) {
+        nodes { id title price sku barcode taxable
+          inventoryItem { tracked requiresShipping sku }
+          selectedOptions { name value } }
+      }
+      media(first: 20) {
+        nodes { id status alt
+          ... on MediaImage { fileStatus image { url } } }
+      }
+    }
+  }`;
+
 // productDelete takes an `input` object in this API version, not a bare id — the
 // earlier form failed validation and silently deleted nothing.
 const CLEANUP = `#graphql
@@ -169,6 +191,18 @@ try {
     );
     return response.json();
   };
+
+  // PRODUCT_ID dumps an existing product instead of running the probe, so an
+  // already-imported product can be checked field by field.
+  if (process.env.PRODUCT_ID) {
+    const dumped = await gql(DUMP, { id: process.env.PRODUCT_ID });
+    if (dumped.errors?.length) {
+      console.log(`dump errors: ${JSON.stringify(dumped.errors)}`);
+    } else {
+      console.log(JSON.stringify(dumped.data?.product, null, 2));
+    }
+    process.exit(0);
+  }
 
   // Cleanup-only mode: remove every probe product left behind by earlier runs.
   // Both handle families are swept — the direct-API probe (mm-probe-*) and the

@@ -696,7 +696,11 @@ type ProductMediaResult = {
 // anything still processing afterwards is reported as unverified instead of
 // being counted as an attached image.
 const MEDIA_SETTLING = new Set(["UPLOADED", "PROCESSING"]);
-const MEDIA_POLL_ATTEMPTS = 3;
+// Sleeping here is the single largest cost in an import: it ran twice per product
+// and up to 1.8s each time, so most of a tick was spent waiting rather than
+// writing. Verification is therefore a single read, and anything still settling
+// is re-checked on a later tick (see reconcileProductMedia) instead of blocking.
+const MEDIA_POLL_ATTEMPTS = 1;
 const MEDIA_POLL_DELAY_MS = 600;
 
 async function readProductMedia(
@@ -1087,6 +1091,14 @@ function collectionHandle(title: string): string {
 }
 
 /**
+ * Collections are looked up by handle and created when missing. A batch usually
+ * reuses the same handful of categories, so the result is memoised for the life
+ * of the warm instance — previously every product re-queried (and could re-create
+ * the lookup for) the same category handle.
+ */
+const collectionCache = new Map<string, string | null>();
+
+/**
  * WooCommerce categories map to Shopify collections. The collection is looked up
  * by handle first, so re-importing joins the collection that already exists
  * instead of creating a "shoes-2", "shoes-3" duplicate per product.
@@ -1107,10 +1119,18 @@ async function attachProductCollections(
     const handle = collectionHandle(title);
     if (!handle || handled.has(handle)) continue;
     handled.add(handle);
+
+    const cached = collectionCache.get(handle);
+    if (cached) {
+      collectionIds.push(cached);
+      continue;
+    }
+
     const existingResponse = await admin.graphql(COLLECTION_BY_HANDLE, { variables: { handle } });
     const existingJson = await existingResponse.json() as { data?: { collectionByHandle?: { id: string } | null } };
     const existingId = existingJson.data?.collectionByHandle?.id;
     if (existingId) {
+      collectionCache.set(handle, existingId);
       collectionIds.push(existingId);
       continue;
     }
@@ -1122,8 +1142,12 @@ async function attachProductCollections(
       errors?: Array<{ message?: string }>;
     };
     const id = json.data?.collectionCreate?.collection?.id;
-    if (id) collectionIds.push(id);
-    else failures.push(...(json.data?.collectionCreate?.userErrors ?? []).map((error) => error.message));
+    if (id) {
+      collectionCache.set(handle, id);
+      collectionIds.push(id);
+    } else {
+      failures.push(...(json.data?.collectionCreate?.userErrors ?? []).map((error) => error.message));
+    }
   }
   if (collectionIds.length === 0)
     return failures.length
@@ -1227,6 +1251,9 @@ function serializeJob(job: Prisma.ImportJobGetPayload<{ include: { items: true }
   const updated = count("UPDATED");
   const failed = count("FAILED");
   const skipped = count("SKIPPED");
+  // Products written but whose images Shopify is still processing. Surfaced so
+  // the UI can say "waiting on Shopify" instead of appearing stalled.
+  const verifying = count(STATUS_VERIFYING);
   return {
     id: job.id,
     resource: job.resource,
@@ -1238,6 +1265,7 @@ function serializeJob(job: Prisma.ImportJobGetPayload<{ include: { items: true }
     updated,
     failed,
     skipped,
+    verifying,
     error: job.error,
     items: job.items.map((item) => ({
       externalId: item.externalId,
@@ -1266,6 +1294,22 @@ export async function getImportJob(jobId: string, connectionId: string) {
 }
 
 type ImportItemRow = { id: string; externalId: string; payload: unknown };
+
+/**
+ * Caches the admin client per shop for the life of the warm serverless instance.
+ * `unauthenticated.admin()` re-reads the session from the database on every call,
+ * and it was being called once per tick — pure overhead on a loop that runs many
+ * times for one import.
+ */
+const adminCache = new Map<string, ReturnType<typeof unauthenticated.admin>>();
+
+async function adminFor(shopDomain: string) {
+  const cached = adminCache.get(shopDomain);
+  if (cached) return cached;
+  const created = unauthenticated.admin(shopDomain);
+  adminCache.set(shopDomain, created);
+  return created;
+}
 
 type ProductWrite = {
   admin: ShopifyMediaClient;
@@ -1320,11 +1364,23 @@ async function finishProduct(input: ProductWrite) {
     !mediaIncomplete,
   );
 
+  // Everything is written and images are on their way in, so the product is left
+  // in VERIFYING rather than being declared done. The next tick re-reads the
+  // gallery and settles it. Declaring it done here is what let a slow image be
+  // reported as attached before Shopify had actually stored it.
+  const awaitingMedia = !mediaMissing && images.pending > 0;
+
   await db.importItem.update({
     where: { id: item.id },
     data: {
-      status: mediaMissing ? "FAILED" : created ? "SUCCEEDED" : "UPDATED",
-      stage: mediaMissing ? STAGE.MEDIA : STAGE.DONE,
+      status: mediaMissing
+        ? "FAILED"
+        : awaitingMedia
+          ? STATUS_VERIFYING
+          : created
+            ? "SUCCEEDED"
+            : "UPDATED",
+      stage: mediaMissing ? STAGE.MEDIA : awaitingMedia ? STAGE.MEDIA : STAGE.DONE,
       shopifyId: productId,
       error: mediaMissing
         ? [
@@ -1336,6 +1392,74 @@ async function finishProduct(input: ProductWrite) {
             .filter(Boolean)
             .join(" | ")
         : warning,
+      imagesExpected: images.expected,
+      imagesAttached: images.attached,
+      attempts: { increment: 1 },
+    },
+  });
+}
+
+/**
+ * Settles an item that was left in VERIFYING: the product is already written, so
+ * this only re-reads the gallery, re-attaches anything Shopify actually rejected,
+ * and records the outcome. It never re-creates the product, so a slow image costs
+ * one read rather than a second full write.
+ */
+async function reconcileProductMedia(
+  admin: ShopifyMediaClient,
+  item: ImportItemRow,
+  connection: ChannelCredential,
+  resource: string,
+) {
+  const payload = item.payload as Record<string, unknown>;
+  const shopifyId = (item as ImportItemRow & { shopifyId?: string | null }).shopifyId;
+  if (!shopifyId) {
+    // Nothing was written, so there is nothing to verify; treat it as a retry of
+    // the original import rather than leaving the item stuck.
+    await db.importItem.update({
+      where: { id: item.id },
+      data: { status: "PENDING", stage: STAGE.PRODUCT, error: null },
+    });
+    return;
+  }
+
+  const images = await ensureProductImages(admin, shopifyId, payload);
+  const stillVerifying = images.pending > 0;
+
+  await setItemStage(item.id, STAGE.MEDIA, {
+    expected: images.expected,
+    attached: images.attached,
+  });
+
+  const mediaMissing = images.expected > 0 && images.attached === 0 && !stillVerifying;
+  const mediaIncomplete = images.attached + images.pending < images.expected;
+
+  await recordResourceMapping(
+    connection,
+    resource,
+    item.externalId,
+    shopifyId,
+    payload,
+    !mediaIncomplete,
+  );
+
+  await db.importItem.update({
+    where: { id: item.id },
+    data: {
+      status: mediaMissing
+        ? "FAILED"
+        : stillVerifying
+          ? STATUS_VERIFYING
+          : "SUCCEEDED",
+      stage: stillVerifying || mediaMissing ? STAGE.MEDIA : STAGE.DONE,
+      error: mediaMissing
+        ? [
+            images.error,
+            `None of the ${images.expected} image(s) could be attached in Shopify`,
+          ]
+            .filter(Boolean)
+            .join(" | ")
+        : images.error,
       imagesExpected: images.expected,
       imagesAttached: images.attached,
       attempts: { increment: 1 },
@@ -1475,8 +1599,13 @@ async function importItem(
  * stays well inside the serverless function budget instead of running a whole
  * batch inline — which is also what made the status card jump straight to its
  * final result.
+ *
+ * A tick no longer blocks waiting for Shopify to finish processing images — they
+ * are settled on a later tick instead — so a tick is now mostly real network
+ * work rather than sleeping, and this can be larger than the 2 it used to be. It
+ * is still bounded so a single request cannot approach the function timeout.
  */
-const TICK_SIZE = 2;
+const TICK_SIZE = 8;
 
 /**
  * Bump this when the write strategy changes. It is part of every checksum stored
@@ -1507,6 +1636,14 @@ const STAGE = {
   DONE: "DONE",
 } as const;
 
+/**
+ * An item whose product is fully written but whose images Shopify is still
+ * processing. It is deliberately not terminal: the next tick re-reads the
+ * gallery and settles it, which is what lets the import stop blocking on Shopify's
+ * asynchronous image processing.
+ */
+const STATUS_VERIFYING = "VERIFYING";
+
 /** Records how far the current product has got, for the SaaS status card. */
 async function setItemStage(
   itemId: string,
@@ -1534,23 +1671,47 @@ async function countItems(jobId: string) {
   const updated = count("UPDATED");
   const failed = count("FAILED");
   const skipped = count("SKIPPED");
-  return { processed: succeeded + updated + failed + skipped, succeeded, updated, failed, skipped };
+  const verifying = count(STATUS_VERIFYING);
+  // An item still verifying has not settled yet, so it must not be counted as
+  // processed while it is also still outstanding.
+  const processed = succeeded + updated + failed + skipped;
+  return {
+    processed,
+    succeeded,
+    updated,
+    failed,
+    skipped,
+    verifying,
+    // PENDING and VERIFYING both mean the job is not finished.
+    remaining: count("PENDING") + verifying,
+  };
 }
 
 /**
  * Persists aggregate progress after every settled product, so a poll taken while
  * the run is in flight sees real numbers, and so an interrupted run resumes from
  * the item rows instead of from a tally that was only written at the very end.
+ *
+ * The remaining count comes from the same grouped query that produces the
+ * counters, which removes one query per product from the hot path.
  */
 async function syncJobCounters(jobId: string) {
   const counted = await countItems(jobId);
-  const remaining = await db.importItem.count({ where: { jobId, status: "PENDING" } });
   await db.importJob.update({
     where: { id: jobId },
     data: {
-      ...counted,
+      processed: counted.processed,
+      succeeded: counted.succeeded,
+      updated: counted.updated,
+      failed: counted.failed,
+      skipped: counted.skipped,
       cursor: counted.processed,
-      status: remaining > 0 ? "QUEUED" : counted.failed > 0 ? "PARTIALLY_COMPLETED" : "COMPLETED",
+      status:
+        counted.remaining > 0
+          ? "QUEUED"
+          : counted.failed > 0
+            ? "PARTIALLY_COMPLETED"
+            : "COMPLETED",
     },
   });
 }
@@ -1582,23 +1743,41 @@ export async function processImportJob(input: {
 }) {
   const job = await db.importJob.findFirst({
     where: { id: input.jobId, connectionId: input.connection.connectionId },
-    include: { items: { where: { status: "PENDING" }, orderBy: { createdAt: "asc" }, take: TICK_SIZE } },
+    include: {
+      items: {
+        where: { status: { in: ["PENDING", STATUS_VERIFYING] } },
+        orderBy: { createdAt: "asc" },
+        take: TICK_SIZE,
+      },
+    },
   });
   if (!job) throw new Error("Import job not found");
-  await db.importJob.update({ where: { id: job.id }, data: { status: "RUNNING" } });
-
-  const { admin } = await unauthenticated.admin(input.connection.shopDomain);
-
   if (job.items.length > 0) {
-    for (const item of job.items) {
-      await importItem(admin, item, job.resource, input.connection);
-      // Progress is persisted after every product, so a poll taken while the run
-      // is still in flight shows real numbers instead of zero-until-finished.
-      await syncJobCounters(job.id);
-    }
-  } else {
+    await db.importJob.update({ where: { id: job.id }, data: { status: "RUNNING" } });
+  }
+
+  const { admin } = await adminFor(input.connection.shopDomain);
+
+  // Products are independent, so a tick processes them concurrently. A tick used
+  // to walk them one at a time, which meant the wall clock was the sum of every
+  // product's network time rather than the slowest one. The bound keeps a tick
+  // from opening more simultaneous uploads than Shopify is comfortable with.
+  const CONCURRENCY = 3;
+  for (let index = 0; index < job.items.length; index += CONCURRENCY) {
+    const slice = job.items.slice(index, index + CONCURRENCY);
+    await Promise.all(
+      slice.map((item) =>
+        item.status === STATUS_VERIFYING
+          ? // The product already exists; only its gallery is still settling.
+            reconcileProductMedia(admin, item, input.connection, job.resource)
+          : importItem(admin, item, job.resource, input.connection),
+      ),
+    );
+    // Progress is persisted after each batch, so a poll taken while the run is
+    // still in flight shows real numbers instead of zero-until-finished.
     await syncJobCounters(job.id);
   }
+  await syncJobCounters(job.id);
 
   // The same shape the polling endpoint returns, including per-item detail, so
   // the SaaS can render every step of this tick immediately.
