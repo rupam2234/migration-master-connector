@@ -65,6 +65,108 @@ SELECT $1::uuid, (SELECT count FROM newly_owned), 'IMPORT', $6, debited.balance,
  WHERE (SELECT count FROM newly_owned) > 0
 RETURNING amount, balance_after`;
 
+// Restores a balance that a probe run overwrote, using the last `balance_after`
+// recorded in the ledger as the authoritative figure.
+//
+//   node --env-file=.env.local scripts/probe-import-credits.mjs --restore <email>
+const restoreIndex = process.argv.indexOf("--restore");
+if (restoreIndex !== -1) {
+  const email = process.argv[restoreIndex + 1];
+  const rows = await prisma.$queryRawUnsafe(
+    `SELECT b.user_id, b.balance AS current, l.balance_after AS expected
+       FROM user_credit_balances b
+       JOIN users u ON u.id = b.user_id
+       JOIN LATERAL (
+         SELECT balance_after FROM credit_ledger
+          WHERE user_id = b.user_id ORDER BY id DESC LIMIT 1
+       ) l ON TRUE
+      WHERE u.email = $1`,
+    email,
+  );
+  if (!rows.length) {
+    console.error(`no ledger history found for ${email}`);
+  } else {
+    const { user_id, current, expected } = rows[0];
+    if (Number(current) === Number(expected)) {
+      console.log(`${email}: already correct at ${current}`);
+    } else {
+      await prisma.$executeRawUnsafe(
+        `UPDATE user_credit_balances SET balance = $1, updated_at = NOW()
+          WHERE user_id = $2::uuid`,
+        Number(expected),
+        user_id,
+      );
+      console.log(`${email}: restored ${current} -> ${expected}`);
+    }
+  }
+  await prisma.$disconnect();
+  process.exit(0);
+}
+
+// Reconstructs the balance a user had before any probe touched it, by walking
+// back through the ledger's `balance_after` values. The probe overwrote
+// `user_credit_balances` directly, so the running total is the only evidence of
+// what the real figure was.
+//
+//   node --env-file=.env.local scripts/probe-import-credits.mjs --reconstruct
+if (process.argv.includes("--reconstruct")) {
+  const users = await prisma.$queryRawUnsafe(
+    `SELECT u.id, u.email, b.balance, b.updated_at
+       FROM users u LEFT JOIN user_credit_balances b ON b.user_id = u.id
+      ORDER BY u.email`,
+  );
+  for (const user of users) {
+    const entries = await prisma.$queryRawUnsafe(
+      `SELECT id, type, amount, balance_after, description, created_at
+         FROM credit_ledger WHERE user_id = $1::uuid ORDER BY id`,
+      user.id,
+    );
+    console.log(`\n${user.email}  (balance row now: ${user.balance ?? "none"})`);
+    console.log(`  ledger entries: ${entries.length}`);
+    for (const entry of entries) {
+      console.log(
+        `   #${entry.id} ${entry.type} amount=${entry.amount} ` +
+          `balance_after=${entry.balance_after} at=${entry.created_at} ${entry.description ?? ""}`,
+      );
+    }
+    if (entries.length > 0) {
+      const last = entries[entries.length - 1];
+      console.log(`  => last recorded balance_after: ${last.balance_after}`);
+    }
+  }
+  await prisma.$disconnect();
+  process.exit(0);
+}
+
+// Reports the real credit state, so anything a probe run committed is visible
+// rather than assumed rolled back.
+//
+//   node --env-file=.env.local scripts/probe-import-credits.mjs --status
+if (process.argv.includes("--status")) {
+  const balances = await prisma.$queryRawUnsafe(
+    `SELECT b.user_id, u.email, b.balance, b.updated_at
+       FROM user_credit_balances b
+       LEFT JOIN users u ON u.id = b.user_id
+      ORDER BY b.updated_at DESC`,
+  );
+  console.log("credit balances:");
+  for (const row of balances) {
+    console.log(
+      `  ${row.email ?? row.user_id}: ${row.balance} (updated ${row.updated_at})`,
+    );
+  }
+  const ledger = await prisma.$queryRawUnsafe(
+    `SELECT type, COUNT(*)::int AS count, COALESCE(SUM(amount), 0)::int AS total
+       FROM credit_ledger GROUP BY type ORDER BY type`,
+  );
+  console.log("ledger by type:");
+  for (const row of ledger) {
+    console.log(`  ${row.type}: ${row.count} rows, ${row.total} credits`);
+  }
+  await prisma.$disconnect();
+  process.exit(0);
+}
+
 // Deletes any ledger rows an earlier run of this probe committed for real, plus
 // the ownership rows it claimed. An interactive transaction is not relied on for
 // cleanup, because an earlier version of this probe committed rows it intended
