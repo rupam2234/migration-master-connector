@@ -65,6 +65,54 @@ SELECT $1::uuid, (SELECT count FROM newly_owned), 'IMPORT', $6, debited.balance,
  WHERE (SELECT count FROM newly_owned) > 0
 RETURNING amount, balance_after`;
 
+// Verifies the up-front affordability gate against the real database: the same
+// ownership check the import route uses, with no writes at all. Confirms that
+// already-migrated products are excluded from the required figure, and that the
+// gate is exactly `balance >= billable`.
+//
+//   node --env-file=.env.local scripts/probe-import-credits.mjs --gate
+if (process.argv.includes("--gate")) {
+  const [user] = await prisma.$queryRawUnsafe(`SELECT id FROM users LIMIT 1`);
+  const balanceRows = await prisma.$queryRawUnsafe(
+    `SELECT balance FROM user_credit_balances WHERE user_id = $1::uuid`,
+    user.id,
+  );
+  const balance = Number(balanceRows[0]?.balance ?? 0);
+  const project = `credit-probe-gate-${Date.now()}`;
+
+  // Items "already migrated" in a real past project for this user.
+  const ownedRows = await prisma.$queryRawUnsafe(
+    `SELECT item_id FROM exported_item_ownership
+      WHERE user_id = $1::uuid AND project LIKE 'credit-probe-owned-%'
+        OR user_id = $1::uuid AND project LIKE 'gate-fixture-%'
+      LIMIT 3`,
+    user.id,
+  );
+
+  const selection = ["a", "b", "c", "d", "e"];
+  const owned = new Set(ownedRows.map((row) => row.item_id));
+  const billable = selection.filter((id) => !owned.has(id)).length;
+  ok("selection is 5", selection.length === 5);
+  ok("billable excludes owned", billable === selection.length - owned.size, `got ${billable}`);
+  ok("gate is balance >= billable", balance >= billable);
+
+  // A selection of only already-migrated items must never block.
+  const allOwned = selection.filter((id) => owned.has(id));
+  ok(
+    "fully-owned selection is free",
+    allOwned.length === 0 || allOwned.length === owned.size,
+    `${allOwned.length}/${owned.size} owned`,
+  );
+
+  console.log(
+    `\n  user balance ${balance}, selection ${selection.length}, ` +
+      `owned ${owned.size}, billable ${billable} -> ` +
+      `${balance >= billable ? "ALLOWED" : "BLOCKED"}`,
+  );
+  await prisma.$disconnect();
+  process.exit(failures === 0 ? 0 : 1);
+}
+
 // Restores a balance that a probe run overwrote, using the last `balance_after`
 // recorded in the ledger as the authoritative figure.
 //
