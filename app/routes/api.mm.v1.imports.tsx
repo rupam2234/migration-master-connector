@@ -2,6 +2,7 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import db from "../db.server";
 import { mmErrorResponse, verifyMmRequest } from "../services/auth/verify-mm-request.server";
 import { createImportJob, getImportJob } from "../services/import/import-jobs.server";
+import { isSupportedImportResource } from "../services/import/resource-registry";
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -22,14 +23,15 @@ export async function action({ request }: ActionFunctionArgs) {
     return json({ error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } }, 400);
   }
 
-  if (body.resource !== "products" || !Array.isArray(body.items) || body.items.length === 0 || body.items.length > 25) {
-    return json({ error: { code: "INVALID_ITEMS", message: "Provide 1-25 normalized product items" } }, 400);
+  const resource = String(body.resource ?? "");
+  if (!isSupportedImportResource(resource) || !Array.isArray(body.items) || body.items.length === 0 || body.items.length > 25) {
+    return json({ error: { code: "INVALID_ITEMS", message: "Provide 1-25 items for a supported resource" } }, 400);
   }
 
   try {
     const job = await createImportJob({
       connection: verification.connection,
-      resource: body.resource,
+      resource,
       items: body.items,
     });
     return json({ job }, 201);

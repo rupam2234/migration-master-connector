@@ -3,6 +3,8 @@ import { unauthenticated } from "../../shopify.server";
 import db from "../../db.server";
 import { Prisma } from "@prisma/client";
 import type { ChannelCredential } from "../connection/connection.server";
+import { getResourceWriter } from "./resource-registry";
+import type { ImportWriteContext } from "./resource-writer";
 
 const PRODUCT_SET = `#graphql
   mutation ImportProduct($input: ProductSetInput!, $synchronous: Boolean!) {
@@ -1737,6 +1739,105 @@ export const __testing = {
   IMPORT_REVISION,
 };
 
+/**
+ * Writes one item using the writer registered for the job's resource.
+ *
+ * This is the seam the products-only pipeline never had: the job's `resource`
+ * is finally used to choose a strategy. Products keep their existing path for
+ * now, because that pipeline carries media verification and variant handling
+ * that the writer contract does not model yet — porting it is a separate change
+ * so this stays additive.
+ */
+async function importItemWithWriter(
+  admin: ShopifyMediaClient,
+  item: ImportItemRow,
+  resource: string,
+  connection: ChannelCredential,
+) {
+  const writer = getResourceWriter(resource);
+  if (!writer) {
+    // Should be unreachable: job creation rejects unknown resources. Failing
+    // loudly beats silently doing nothing.
+    throw new Error(`No import writer is registered for "${resource}"`);
+  }
+
+  const payload = item.payload as Record<string, unknown>;
+  const context: ImportWriteContext = {
+    admin,
+    item,
+    payload,
+    resource,
+    connection,
+    findMapping: async () => {
+      const mapping = await db.resourceMapping.findUnique({
+        where: {
+          connectionId_resourceType_externalId: {
+            connectionId: connection.connectionId,
+            resourceType: resource,
+            externalId: item.externalId,
+          },
+        },
+      });
+      return mapping?.shopifyId ?? null;
+    },
+    recordMapping: (externalId, shopifyId, complete) =>
+      recordResourceMapping(connection, resource, externalId, shopifyId, payload, complete),
+    setStage: (stage) => setItemStage(item.id, stage),
+    setImages: async (expected, attached) => {
+      // Only the counters are recorded; the stage is the pipeline's to choose.
+      await db.importItem.update({
+        where: { id: item.id },
+        data: { imagesExpected: expected, imagesAttached: attached },
+      });
+    },
+  };
+
+  try {
+    const resolution = await writer.resolve(context);
+    if (resolution.action === "skip") {
+      await db.importItem.update({
+        where: { id: item.id },
+        data: { status: "SKIPPED", attempts: { increment: 1 } },
+      });
+      return;
+    }
+
+    const result = await writer.write(context, resolution.existingId);
+    await db.importItem.update({
+      where: { id: item.id },
+      data: {
+        // A resource that is still outstanding (media Shopify is processing)
+        // must not be declared finished, or the repair that would fix it is
+        // ruled out on the next run.
+        status: !result.complete
+          ? STATUS_VERIFYING
+          : resolution.created
+            ? "SUCCEEDED"
+            : "UPDATED",
+        stage: result.complete ? "DONE" : STAGE.DONE,
+        shopifyId: result.shopifyId,
+        error: result.warning ?? null,
+        ...(result.images
+          ? {
+              imagesExpected: result.images.expected,
+              imagesAttached: result.images.attached,
+            }
+          : {}),
+        attempts: { increment: 1 },
+      },
+    });
+  } catch (error) {
+    await db.importItem.update({
+      where: { id: item.id },
+      data: {
+        status: "FAILED",
+        error: error instanceof Error ? error.message : "Unknown import error",
+        attempts: { increment: 1 },
+      },
+    });
+  }
+}
+
 export async function processImportJob(input: {
   jobId: string;
   connection: ChannelCredential;
@@ -1766,12 +1867,18 @@ export async function processImportJob(input: {
   for (let index = 0; index < job.items.length; index += CONCURRENCY) {
     const slice = job.items.slice(index, index + CONCURRENCY);
     await Promise.all(
-      slice.map((item) =>
-        item.status === STATUS_VERIFYING
-          ? // The product already exists; only its gallery is still settling.
-            reconcileProductMedia(admin, item, input.connection, job.resource)
-          : importItem(admin, item, job.resource, input.connection),
-      ),
+      slice.map((item) => {
+        // Products keep the original pipeline: it settles media across several
+        // ticks, which the writer contract does not model yet. Every other
+        // resource is dispatched through the registry.
+        if (job.resource === "products") {
+          return item.status === STATUS_VERIFYING
+            ? // The product already exists; only its gallery is still settling.
+              reconcileProductMedia(admin, item, input.connection, job.resource)
+            : importItem(admin, item, job.resource, input.connection);
+        }
+        return importItemWithWriter(admin, item, job.resource, input.connection);
+      }),
     );
     // Progress is persisted after each batch, so a poll taken while the run is
     // still in flight shows real numbers instead of zero-until-finished.

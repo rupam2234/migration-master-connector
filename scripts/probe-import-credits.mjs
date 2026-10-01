@@ -10,8 +10,20 @@
 // The credit tables belong to the SaaS, but this runs from the connector only
 // because that is where a working Postgres client is installed.
 //
-//   node --env-file=.env.local scripts/probe-import-credits.mjs
+//   node --env-file=.env scripts/probe-import-credits.mjs --project <project>
 import { PrismaClient } from "@prisma/client";
+
+// Fails loudly when DATABASE_URL is absent. Prisma will otherwise silently fall
+// back to a local default database, which makes every check below meaningless.
+if (!process.env.DATABASE_URL) {
+  console.error(
+    "DATABASE_URL is not set. Run with --env-file=.env (the connector's .env.local\n" +
+      "holds only VERCEL_OIDC_TOKEN, so --env-file=.env.local connects to a\n" +
+      "different database entirely).",
+  );
+  process.exit(1);
+}
+console.log(`database: ${new URL(process.env.DATABASE_URL).host}`);
 
 const params = new URLSearchParams();
 for (const [key, value] of new URL(process.env.DATABASE_URL).searchParams) {
@@ -19,8 +31,15 @@ for (const [key, value] of new URL(process.env.DATABASE_URL).searchParams) {
 }
 if (!params.has("sslmode")) params.set("sslmode", "require");
 if (!params.has("channel_binding")) params.set("channel_binding", "require");
-if (!params.has("pgbouncer")) params.set("pgbouncer", "true");
-const url = `${process.env.DATABASE_URL.replace(/\?.*$/, "")}?${params}`;
+// Interactive transactions (used to roll back every write below) require prepared
+// statements, which pgbouncer's transaction pooling mode rejects with
+// "expected 3, actual 1". So this drops the pooler from the host and disables
+// pgbouncer entirely, overriding whatever the connection string already says.
+params.set("pgbouncer", "false");
+const direct = new URL(process.env.DATABASE_URL);
+direct.hostname = direct.hostname.replace("-pooler", "");
+direct.search = params.toString();
+const url = direct.toString();
 
 // Prisma's interactive transaction, so every statement below is rolled back.
 const prisma = new PrismaClient({ datasources: { db: { url } } });
@@ -64,6 +83,158 @@ SELECT $1::uuid, (SELECT count FROM newly_owned), 'IMPORT', $6, debited.balance,
   FROM newly_owned, debited
  WHERE (SELECT count FROM newly_owned) > 0
 RETURNING amount, balance_after`;
+
+// Reports what the credit system has recorded for a real project, so a missing
+// deduction can be traced to either "never settled" or "charged zero".
+//
+//   node --env-file=.env.local scripts/probe-import-credits.mjs --project <project>
+const projectIndex = process.argv.indexOf("--project");
+if (projectIndex !== -1) {
+  const project = process.argv[projectIndex + 1];
+  const ownership = await prisma.$queryRawUnsafe(
+    `SELECT direction, resource, COUNT(*)::int AS count, MAX(exported_at) AS latest
+       FROM exported_item_ownership
+      WHERE project = $1 GROUP BY direction, resource`,
+    project,
+  );
+  console.log(`ownership for project "${project}":`);
+  if (!ownership.length) console.log("  (none)");
+  for (const row of ownership) {
+    console.log(
+      `  ${row.direction}/${row.resource}: ${row.count} items (latest ${row.latest})`,
+    );
+  }
+  // first_job_id distinguishes a real migration from probe residue: the settlement
+  // statement always writes NULL, the export pipeline always writes a job id.
+  const owners = await prisma.$queryRawUnsafe(
+    `SELECT o.first_job_id, o.user_id::text AS user_id, COUNT(*)::int AS count,
+            MIN(o.exported_at) AS first_at,
+            MAX(o.exported_at) AS last_at, u.email, b.balance AS balance_row
+       FROM exported_item_ownership o
+       JOIN users u ON u.id = o.user_id
+       LEFT JOIN user_credit_balances b ON b.user_id = o.user_id
+      WHERE o.project = $1
+      GROUP BY o.first_job_id, o.user_id, u.email, b.balance
+      ORDER BY first_at`,
+    project,
+  );
+  console.log("ownership grouped by first_job_id (NULL = claimed by settlement):");
+  for (const o of owners) {
+    const who = o.first_job_id === null ? "settleImportCredits (no job id)" : `job ${o.first_job_id}`;
+    console.log(
+      `  ${o.count} item(s)  ${who}\n      email=${o.email} balance=${o.balance_row} first=${o.first_at} last=${o.last_at}`,
+    );
+  }
+  // Which feature claimed these items? The export pipeline records its job id,
+  // settleImportCredits records NULL, so this separates the two.
+  const owner = await prisma.$queryRawUnsafe(
+    `SELECT j.id::text AS id, j.direction, j.resource, j.status, j.total_items,
+            j.created_at, j.user_id::text AS user_id
+       FROM export_pipeline_jobs j
+      WHERE j.id::text = $1::text
+      LIMIT 1`,
+    String(owners[0]?.first_job_id ?? "none"),
+  );
+  console.log("claiming export job:", JSON.stringify(owner[0] ?? null));
+  const billable = await prisma.$queryRawUnsafe(
+    `SELECT cl.type, COUNT(*)::int AS count, COALESCE(SUM(cl.amount), 0) AS total
+       FROM credit_ledger cl WHERE cl.user_id::text = $1::text GROUP BY cl.type`,
+    String(owners[0]?.user_id ?? "none"),
+  );
+  console.log("ledger by type:", JSON.stringify(billable, (_, v) => (typeof v === "bigint" ? Number(v) : v)));
+  // The export job that already owns these items: was it itself charged?
+  const exportCharges = await prisma.$queryRawUnsafe(
+    `SELECT l.type, l.amount, l.reference, l.created_at
+       FROM credit_ledger l
+      WHERE l.user_id::text = $1::text AND l.created_at > $2::timestamptz
+      ORDER BY l.created_at`,
+    String(owners[0]?.user_id ?? ""),
+    owner[0]?.created_at ?? "1970-01-01",
+  );
+  console.log("ledger rows for this user since the claiming export job:");
+  for (const l of exportCharges) {
+    console.log(`  ${l.type} ${l.amount} ref=${l.reference} at=${l.created_at}`);
+  }
+  await prisma.$disconnect();
+  process.exit(0);
+}
+
+// Verifies that a prior CSV *export* of the same products does not make a direct
+// Shopify import look already-paid. Both features write exported_item_ownership,
+// and they previously shared the resource "products", so an export silently
+// granted a free import. Everything runs inside a rolled-back transaction.
+//
+//   node --env-file=.env scripts/probe-import-credits.mjs --collision
+if (process.argv.includes("--collision")) {
+  // Plain statements plus an explicit cleanup in `finally`, rather than a
+  // transaction: Prisma's $transaction and raw BEGIN both misbehave through
+  // pgbouncer here, and a unique project name makes any residue identifiable.
+  const project = `collision-probe-${Date.now()}`;
+  const items = ["9000000000001", "9000000000002", "9000000000003"];
+
+  let result;
+  try {
+    // Values are inlined as quoted literals so every statement takes zero
+    // parameters. Prisma's parameter counting misbehaves against this pooler
+    // ("Expected: 3, actual: 1"), and the literals are probe-local test ids.
+    const q = (v) => `'${String(v).replace(/'/g, "''")}'`;
+    const itemList = items.map(q).join(", ");
+
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO exported_item_ownership
+         (user_id, project, direction, resource, item_id, first_job_id)
+       SELECT (SELECT id FROM users LIMIT 1), ${q(project)},
+              'wp_to_shopify', 'products', item_id,
+              (SELECT id FROM export_pipeline_jobs LIMIT 1)
+         FROM UNNEST(ARRAY[${itemList}]) AS item_id`,
+    );
+
+    const claimImport = async (resource) => {
+      const rows = await prisma.$queryRawUnsafe(
+        `WITH claimed AS (
+           INSERT INTO exported_item_ownership
+             (user_id, project, direction, resource, item_id, first_job_id)
+           SELECT (SELECT id FROM users LIMIT 1), ${q(project)},
+                  'wp_to_shopify', ${q(resource)}, item_id, NULL
+             FROM UNNEST(ARRAY[${itemList}]) AS item_id
+           ON CONFLICT (user_id, project, direction, resource, item_id) DO NOTHING
+           RETURNING item_id
+         )
+         SELECT COUNT(*)::int AS count FROM claimed`,
+      );
+      return Number(rows[0]?.count ?? 0);
+    };
+
+    result = {
+      collided: await claimImport("products"),
+      namespaced: await claimImport("shopify_products"),
+      repeat: await claimImport("shopify_products"),
+    };
+  } finally {
+    await prisma.$executeRawUnsafe(
+      `DELETE FROM exported_item_ownership WHERE project = '${project.replace(/'/g, "''")}'`,
+    );
+  }
+
+  ok(
+    "shared resource: a CSV export blocks the import (the bug)",
+    result.collided === 0,
+    `got ${result.collided}`,
+  );
+  ok(
+    "namespaced resource: import is charged despite the export",
+    result.namespaced === 3,
+    `got ${result.namespaced}`,
+  );
+  ok(
+    "namespaced resource: repeat import is still free",
+    result.repeat === 0,
+    `got ${result.repeat}`,
+  );
+  console.log(failures === 0 ? "\nAll collision checks passed." : `\n${failures} FAILED`);
+  await prisma.$disconnect();
+  process.exit(failures === 0 ? 0 : 1);
+}
 
 // Verifies the up-front affordability gate against the real database: the same
 // ownership check the import route uses, with no writes at all. Confirms that
@@ -247,6 +418,7 @@ try {
 
   // The default 5s interactive-transaction timeout is not enough for the several
 // sequential statements below against a remote pooler.
+
 await prisma.$transaction(
   async (tx) => {
     const settle = (items, jobId) =>

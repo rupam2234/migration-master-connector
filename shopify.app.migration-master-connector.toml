@@ -6,7 +6,19 @@ application_url = "https://shopify.migrationmaster.online"
 embedded = true
 
 [access_scopes]
-scopes = "read_products,write_products,read_content,write_content,read_files,read_orders,read_customers,read_product_reviews,read_discounts,read_locations"
+# Direct import writes WordPress content into Shopify, so the write scopes below
+# exist for that reason:
+#   write_discounts      — coupons        (`discountCodeBasicCreate`)
+#   write_customers      — customers      (`customerCreate`)
+#   write_draftorders    — orders         (`draftOrderCreate`)
+#
+# `write_content` already covers pages, articles and collections.
+#
+# Adding a scope invalidates every merchant's existing grant: on the next
+# authorisation Shopify asks each connected store to re-approve. For customers,
+# App Store distribution additionally requires Shopify's Protected Customer Data
+# review, since customerCreate writes PII.
+scopes = "read_products,write_products,read_content,write_content,read_files,read_orders,write_draftorders,read_customers,write_customers,read_product_reviews,read_discounts,write_discounts,read_locations"
 
 [webhooks]
 api_version = "2026-07"
