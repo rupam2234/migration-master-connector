@@ -1742,11 +1742,9 @@ export const __testing = {
 /**
  * Writes one item using the writer registered for the job's resource.
  *
- * This is the seam the products-only pipeline never had: the job's `resource`
- * is finally used to choose a strategy. Products keep their existing path for
- * now, because that pipeline carries media verification and variant handling
- * that the writer contract does not model yet — porting it is a separate change
- * so this stays additive.
+ * The job's `resource` finally selects a strategy for every resource —
+ * products included. Products were the last holdout, ported unchanged behind
+ * the ResourceWriter contract in writers/products.ts.
  */
 async function importItemWithWriter(
   admin: ShopifyMediaClient,
@@ -1867,18 +1865,9 @@ export async function processImportJob(input: {
   for (let index = 0; index < job.items.length; index += CONCURRENCY) {
     const slice = job.items.slice(index, index + CONCURRENCY);
     await Promise.all(
-      slice.map((item) => {
-        // Products keep the original pipeline: it settles media across several
-        // ticks, which the writer contract does not model yet. Every other
-        // resource is dispatched through the registry.
-        if (job.resource === "products") {
-          return item.status === STATUS_VERIFYING
-            ? // The product already exists; only its gallery is still settling.
-              reconcileProductMedia(admin, item, input.connection, job.resource)
-            : importItem(admin, item, job.resource, input.connection);
-        }
-        return importItemWithWriter(admin, item, job.resource, input.connection);
-      }),
+      slice.map((item) =>
+        importItemWithWriter(admin, item, job.resource, input.connection),
+      ),
     );
     // Progress is persisted after each batch, so a poll taken while the run is
     // still in flight shows real numbers instead of zero-until-finished.

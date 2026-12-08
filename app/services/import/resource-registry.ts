@@ -5,6 +5,7 @@ import { couponWriter } from "./writers/coupons";
 import { customerWriter } from "./writers/customers";
 import { orderWriter } from "./writers/orders";
 import { pageWriter } from "./writers/pages";
+import { productWriter } from "./writers/products";
 
 /**
  * The writers direct import can dispatch to, keyed by resource.
@@ -24,13 +25,7 @@ const WRITERS: Record<string, ResourceWriter> = {
   customers: customerWriter,
   coupons: couponWriter,
   orders: orderWriter,
-  /**
-   * Products are not in this map yet. The existing product pipeline is the
-   * reference implementation and carries media verification, variant images and
-   * collection attachment that the writer contract does not yet model. It keeps
-   * its own path until it is ported unchanged behind the same contract, so this
-   * registry is additive rather than a rewrite of working code.
-   */
+  products: productWriter,
 };
 
 export function getResourceWriter(resource: string): ResourceWriter | null {
@@ -44,5 +39,5 @@ export function supportedImportResources(): string[] {
 
 /** True when the resource has a writer here. Products are handled separately. */
 export function isSupportedImportResource(resource: string): boolean {
-  return resource === "products" || resource in WRITERS;
+  return resource in WRITERS;
 }
