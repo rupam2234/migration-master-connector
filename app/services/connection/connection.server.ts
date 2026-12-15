@@ -1,6 +1,10 @@
 import crypto from "node:crypto";
 import sql from "../../db/server";
 import db from "../../db.server";
+import {
+  IMPORT_JOB_LOG_LIMIT,
+  MAX_IMPORT_JOB_LOG_ROWS,
+} from "../import/job-log";
 
 /**
  * Connection services for the two Migration Master flows.
@@ -306,14 +310,22 @@ export type ImportJobSummary = {
 
 export async function getImportJobsForConnection(
   connectionId: string,
+  options: { limit?: number } = {},
 ): Promise<ImportJobSummary[]> {
   if (!UUID_RE.test(connectionId)) return [];
+
+  // The embedded log shows the most recent runs only. The limit is clamped so
+  // a caller cannot turn the log into an unbounded query.
+  const limit = Math.min(
+    Math.max(Math.trunc(options.limit ?? IMPORT_JOB_LOG_LIMIT), 1),
+    MAX_IMPORT_JOB_LOG_ROWS,
+  );
 
   const jobs = await db.importJob.findMany({
     where: { connectionId },
     include: { items: { orderBy: { createdAt: "asc" } } },
     orderBy: { createdAt: "desc" },
-    take: 50,
+    take: limit,
   });
 
   return jobs.map((job) => {

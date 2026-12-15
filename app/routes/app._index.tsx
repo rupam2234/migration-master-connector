@@ -15,6 +15,16 @@ import {
   getReverseChannelForShop,
   regenerateChannelSecret,
 } from "../services/connection/connection.server";
+import {
+  formatRelativeTime,
+  IMPORT_JOB_LOG_LIMIT,
+  jobFailure,
+  jobResultCounts,
+  jobStatusTone,
+  resourceLabel,
+  summarizeResult,
+  truncate,
+} from "../services/import/job-log";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session } = await authenticate.admin(request);
@@ -47,8 +57,15 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       shopifyId: string | null;
     }>;
   }> = [];
+  let hiddenJobCount = 0;
   if (reverse?.connectionId) {
-    jobs = await getImportJobsForConnection(reverse.connectionId);
+    // One row beyond the limit is read so the log can say how many older runs
+    // it is leaving out, without reading all of them.
+    const recent = await getImportJobsForConnection(reverse.connectionId, {
+      limit: IMPORT_JOB_LOG_LIMIT + 1,
+    });
+    hiddenJobCount = Math.max(0, recent.length - IMPORT_JOB_LOG_LIMIT);
+    jobs = recent.slice(0, IMPORT_JOB_LOG_LIMIT);
   }
 
   return {
@@ -63,6 +80,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     reverseSecretConfigured: Boolean(reverse?.secret),
     reverseConnectionId: reverse?.connectionId ?? null,
     reverseJobs: jobs,
+    reverseJobsHidden: hiddenJobCount,
   };
 };
 
@@ -120,6 +138,7 @@ export default function Index() {
     reverseSecretConfigured,
     reverseConnectionId,
     reverseJobs,
+    reverseJobsHidden,
   } = useLoaderData<typeof loader>();
 
   // Activation fallback (cookie may have been dropped by the browser).
@@ -178,6 +197,18 @@ export default function Index() {
     }
     return () => {};
   }, [jobsFetcher.state, hasRunningJobs]);
+
+  // The "started" column reads "3m ago", which is relative to the browser's
+  // clock and so can only be produced on the client. Until it is, the column
+  // shows a placeholder: a server-rendered value would be baked into the HTML
+  // with the server's clock and then disagree with the browser on hydration.
+  const [now, setNow] = useState<number | null>(null);
+  useEffect(() => {
+    const update = () => setNow(Date.now());
+    update();
+    const timer = setInterval(update, 60_000);
+    return () => clearInterval(timer);
+  }, []);
 
   const outboundConnected = outboundStatus === "CONNECTED";
   const reverseActive =
@@ -375,71 +406,82 @@ export default function Index() {
                 </s-text>
               ) : (
                 <s-box paddingBlockStart="small">
-                  {reverseJobs.map((job) => (
-                    <s-box
-                      key={job.id}
-                      paddingBlockStart="small"
-                    >
-                      <s-stack gap="small">
-                        <s-stack gap="base" direction="inline">
-                          <s-text tone="neutral">{job.resource}</s-text>
-                          <s-text
-                            tone={
-                              job.status === "CONNECTED"
-                                ? "success"
-                                : job.status === "FAILED"
-                                  ? "critical"
-                                  : job.status === "QUEUED" ||
-                                    job.status === "RUNNING"
-                                    ? "caution"
-                                    : "neutral"
-                            }
-                          >
-                            {job.status}
-                          </s-text>
-                          {job.error && (
-                            <s-text tone="critical">{job.error}</s-text>
-                          )}
-                        </s-stack>
-                        <s-stack gap="small" direction="inline">
-                          <s-text>{job.processed} / {job.totalItems}</s-text>
-                          {job.succeeded > 0 && (
-                            <s-text tone="success">
-                              {job.succeeded} succeeded
-                            </s-text>
-                          )}
-                          {job.updated > 0 && (
-                            <s-text tone="success">
-                              {job.updated} updated
-                            </s-text>
-                          )}
-                          {job.failed > 0 && (
-                            <s-text tone="critical">{job.failed} failed</s-text>
-                          )}
-                          {job.skipped > 0 && (
-                            <s-text tone="neutral">
-                              {job.skipped} skipped
-                            </s-text>
-                          )}
-                        </s-stack>
-                        <s-text>
-                          {job.totalItems > 0
-                            ? Math.round(
-                                (job.processed / job.totalItems) * 100,
-                              ) + "% complete"
-                            : "0% complete"}
-                        </s-text>
-                        {job.items.some((item) => item.status === "FAILED") && (
-                          <s-button
-                            variant="secondary"
-                            onClick={() => {}}
-                          >
-                            View failed items
-                          </s-button>
-                        )}
-                      </s-stack>
-                    </s-box>
-                  ))}
+                  {/*
+                    "auto" is the responsive layout: a real table once the
+                    panel is wide enough, and a stacked list on a narrow
+                    screen (the embedded app can be opened in a side panel).
+                  */}
+                  <s-table variant="auto">
+                    <s-table-header>
+                      <s-table-header-row>
+                        <s-table-cell>Resource</s-table-cell>
+                        <s-table-cell>Status</s-table-cell>
+                        <s-table-cell>Progress</s-table-cell>
+                        <s-table-cell>Result</s-table-cell>
+                        <s-table-cell>Started</s-table-cell>
+                      </s-table-header-row>
+                    </s-table-header>
+                    <s-table-body>
+                      {reverseJobs.map((job) => {
+                        const failure = jobFailure(job);
+                        const tone = jobStatusTone(job.status);
+                        return (
+                          <s-table-row key={job.id}>
+                            <s-table-cell>
+                              <s-text>{resourceLabel(job.resource)}</s-text>
+                            </s-table-cell>
+                            <s-table-cell>
+                              <s-badge tone={tone}>{job.status}</s-badge>
+                            </s-table-cell>
+                            <s-table-cell>
+                              <s-stack gap="small">
+                                <s-text>
+                                  {job.processed} / {job.totalItems}
+                                </s-text>
+                                <s-progress
+                                  value={job.processed}
+                                  max={Math.max(job.totalItems, 1)}
+                                  tone={tone}
+                                  accessibilityLabel={`${job.processed} of ${job.totalItems} items processed`}
+                                />
+                              </s-stack>
+                            </s-table-cell>
+                            <s-table-cell>
+                              <s-text>
+                                {summarizeResult(jobResultCounts(job))}
+                              </s-text>
+                              {failure ? (
+                                // The full message is kept in the title so the
+                                // row can stay short without losing the reason.
+                                <span title={failure.message}>
+                                  <s-text tone="critical">
+                                    {truncate(failure.message)}
+                                    {failure.remaining > 0
+                                      ? ` (+${failure.remaining} more)`
+                                      : ""}
+                                  </s-text>
+                                </span>
+                              ) : null}
+                            </s-table-cell>
+                            <s-table-cell>
+                              <s-text>
+                                {now === null
+                                  ? "—"
+                                  : formatRelativeTime(job.createdAt, now)}
+                              </s-text>
+                            </s-table-cell>
+                          </s-table-row>
+                        );
+                      })}
+                    </s-table-body>
+                  </s-table>
+                  {reverseJobsHidden > 0 && (
+                    <s-text tone="neutral">
+                      Showing the {IMPORT_JOB_LOG_LIMIT} most recent runs.{" "}
+                      {reverseJobsHidden} older run
+                      {reverseJobsHidden === 1 ? "" : "s"} not shown.
+                    </s-text>
+                  )}
                 </s-box>
               )}
             </s-stack>
