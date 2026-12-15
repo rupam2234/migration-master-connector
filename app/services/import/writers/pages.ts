@@ -1,4 +1,12 @@
-import { handleOf, nodeExists, shopifyGraphql, text, userErrorMessage } from "../writer-shared";
+import {
+  createRedirect,
+  handleOf,
+  nodeExists,
+  redirectSourcePath,
+  shopifyGraphql,
+  text,
+  userErrorMessage,
+} from "../writer-shared";
 import type {
   ImportResolution,
   ImportWriteContext,
@@ -111,10 +119,29 @@ export const pageWriter: ResourceWriter = {
     if (body.errors?.length || errors || !result?.page?.id)
       throw new Error(errors || body.errors?.[0]?.message || "Shopify did not return a page");
 
+    // The SaaS authorises the redirect by putting the old path in the payload;
+    // only the connector knows the handle the page ended up with, because a
+    // handle that was already taken comes back changed.
+    const redirectFrom = redirectSourcePath(payload);
+    let warning: string | null = null;
+    if (redirectFrom && result.page.handle) {
+      const outcome = await createRedirect(admin, {
+        from: redirectFrom,
+        target: `/pages/${result.page.handle}`,
+      });
+      if (!outcome.ok) {
+        warning = `The page was imported, but the redirect from ${redirectFrom} was not created: ${outcome.error}`;
+      }
+    }
+
     await recordMapping(item.externalId, result.page.id, true);
     await setStage("DONE");
-    return { shopifyId: result.page.id, created: !isUpdate, complete: true, warning: null };
+    return { shopifyId: result.page.id, created: !isUpdate, complete: true, warning };
   },
 };
 
 export default pageWriter;
+
+// The redirect helpers live in the shared module, but the behavioural test
+// bundles this writer, so the surface it drives is re-exported from here.
+export { __testing } from "../writer-shared";

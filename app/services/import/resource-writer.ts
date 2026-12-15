@@ -80,7 +80,18 @@ export type ImportWriteResult = {
   complete: boolean;
 };
 
-/** Whether this item should be written now, or is already up to date. */
+/**
+ * Whether this item should be written now, or is already up to date.
+ *
+ * `write` is the normal answer, and the only one a writer may give on its own:
+ * the connector does not decide what should be migrated. It decides create
+ * versus update from what actually exists in Shopify — a mapped product the
+ * merchant deleted has to be created again — and it never drops an item the
+ * SaaS asked to have written.
+ *
+ * `skip` exists for a writer that was told explicitly that an item does not
+ * need writing, and must not be used to second-guess the SaaS's selection.
+ */
 export type ImportResolution =
   | { action: "skip" }
   | { action: "write"; existingId: string | null; created: boolean };

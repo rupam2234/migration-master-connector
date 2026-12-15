@@ -1,5 +1,14 @@
-import { handleOf, nodeExists, shopifyGraphql, text, userErrorMessage } from "../writer-shared";
+import {
+  createRedirect,
+  handleOf,
+  nodeExists,
+  redirectSourcePath,
+  shopifyGraphql,
+  text,
+  userErrorMessage,
+} from "../writer-shared";
 import type {
+  AdminClient,
   ImportResolution,
   ImportWriteContext,
   ImportWriteResult,
@@ -44,6 +53,37 @@ type ArticleResult = {
   article?: { id: string; handle?: string } | null;
   userErrors?: Array<{ field?: string[] | null; message?: string }> | null;
 };
+
+const BLOG_BY_ID = `#graphql
+  query WriterArticleBlog($id: ID!) {
+    blog(id: $id) { handle }
+  }`;
+
+/**
+ * The handle of the blog an article is written to.
+ *
+ * An article's public URL is "/blogs/<blog handle>/<article handle>", so a
+ * redirect cannot be built without it. A blog's handle does not change while a
+ * job runs, so it is read once per blog.
+ */
+const blogHandleCache = new Map<string, string>();
+
+async function blogHandleOf(
+  admin: AdminClient,
+  blogId: string,
+): Promise<string> {
+  if (!blogId) return "";
+  const cached = blogHandleCache.get(blogId);
+  if (cached !== undefined) return cached;
+  const { json } = await shopifyGraphql(admin, BLOG_BY_ID, { id: blogId });
+  const body = json as {
+    data?: { blog?: { handle?: string } | null };
+    errors?: Array<{ message?: string }>;
+  };
+  const handle = body.data?.blog?.handle ?? "";
+  blogHandleCache.set(blogId, handle);
+  return handle;
+}
 
 function articleTitle(payload: Record<string, unknown>): string {
   return text(payload.title) || text(payload.name) || handleOf(payload);
@@ -141,13 +181,33 @@ export const articleWriter: ResourceWriter = {
         errors || body.errors?.[0]?.message || "Shopify did not return an article",
       );
 
+    // The SaaS authorises the redirect by putting the old path in the payload;
+    // only the connector knows the handles the article and its blog ended up
+    // with, because a handle that was already taken comes back changed.
+    const redirectFrom = redirectSourcePath(payload);
+    let warning: string | null = null;
+    if (redirectFrom && result.article.handle) {
+      const blogHandle = await blogHandleOf(admin, text(payload.blogId));
+      if (!blogHandle) {
+        warning = `The article was imported, but the redirect from ${redirectFrom} was not created: the target blog's handle could not be read`;
+      } else {
+        const outcome = await createRedirect(admin, {
+          from: redirectFrom,
+          target: `/blogs/${blogHandle}/${result.article.handle}`,
+        });
+        if (!outcome.ok) {
+          warning = `The article was imported, but the redirect from ${redirectFrom} was not created: ${outcome.error}`;
+        }
+      }
+    }
+
     await recordMapping(item.externalId, result.article.id, true);
     await setStage("DONE");
     return {
       shopifyId: result.article.id,
       created: !isUpdate,
       complete: true,
-      warning: null,
+      warning,
     };
   },
 };

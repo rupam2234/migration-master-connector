@@ -133,8 +133,185 @@ export function handleOf(payload: Record<string, unknown>): string {
   return text(payload.handle);
 }
 
+/**
+ * URL redirects, so a link that used to point at the old site still lands on the
+ * migrated page.
+ *
+ * The decision to redirect belongs to the SaaS: it owns the merchant's "create
+ * redirects" setting and authorises one per item by putting the old path in the
+ * payload. The connector only executes it, because only the connector knows the
+ * handle Shopify actually gave the new page — a handle can be taken and changed
+ * on the way in, so the one the SaaS sent is not necessarily the one that exists.
+ *
+ * The target is a store-relative path ("/pages/about"). Shopify accepts one and
+ * it keeps working if the store's domain changes later.
+ */
+const URL_REDIRECT_BY_PATH = `#graphql
+  query WriterUrlRedirect($query: String!) {
+    urlRedirects(first: 1, query: $query, sortKey: PATH) {
+      nodes { id path target }
+    }
+  }`;
+
+const URL_REDIRECT_CREATE = `#graphql
+  mutation WriterUrlRedirectCreate($urlRedirect: UrlRedirectInput!) {
+    urlRedirectCreate(urlRedirect: $urlRedirect) {
+      urlRedirect { id path target }
+      userErrors { field message }
+    }
+  }`;
+
+const URL_REDIRECT_UPDATE = `#graphql
+  mutation WriterUrlRedirectUpdate($id: ID!, $urlRedirect: UrlRedirectInput!) {
+    urlRedirectUpdate(id: $id, urlRedirect: $urlRedirect) {
+      urlRedirect { id path target }
+      userErrors { field message }
+    }
+  }`;
+
+type RedirectPayload = {
+  userErrors?: Array<{ field?: string[] | null; message: string }> | null;
+};
+
+export type RedirectOutcome = { ok: true } | { ok: false; error: string };
+
+/** The old path a writer should redirect from, if the SaaS authorised one. */
+export function redirectSourcePath(payload: Record<string, unknown>): string {
+  const directive = payload.redirect;
+  if (!directive || typeof directive !== "object") return "";
+  const from = text((directive as Record<string, unknown>).from);
+  if (!from) return "";
+  const path = from.startsWith("/") ? from : `/${from}`;
+  const trimmed = path.replace(/\/+$/, "");
+  // The site root cannot be redirected; Shopify rejects it.
+  return trimmed === "" ? "" : trimmed;
+}
+
+/**
+ * Creates the redirect, or repoints the one that already occupies the path.
+ *
+ * A second import of the same item must not fail: the path is registered by then,
+ * so the existing redirect is updated rather than duplicated. Shopify allows one
+ * redirect per path, which is why the lookup comes first.
+ */
+export async function createRedirect(
+  admin: AdminClient,
+  input: { from: string; target: string },
+): Promise<RedirectOutcome> {
+  const path = input.from.replace(/\/+$/, "");
+  const target = input.target.trim();
+  if (!path || path === "") {
+    return { ok: false, error: "The old URL has no path to redirect from" };
+  }
+  if (!target.startsWith("/")) {
+    return { ok: false, error: "The redirect target must be a path on the store" };
+  }
+
+  const outcome = await upsertRedirect(admin, path, target);
+  if (outcome.ok) return outcome;
+
+  // A path can be taken between the lookup and the create — or the lookup can
+  // miss it — so a conflict is resolved by pointing the existing redirect at the
+  // new target rather than reported as a failure.
+  if (/taken|already exist/i.test(outcome.error)) {
+    const existing = await findRedirect(admin, path);
+    if (existing) {
+      return existing.target === target
+        ? { ok: true }
+        : updateRedirect(admin, existing.id, path, target);
+    }
+  }
+  return outcome;
+}
+
+async function upsertRedirect(
+  admin: AdminClient,
+  path: string,
+  target: string,
+): Promise<RedirectOutcome> {
+  const existing = await findRedirect(admin, path);
+  if (existing) {
+    return existing.target === target
+      ? { ok: true }
+      : updateRedirect(admin, existing.id, path, target);
+  }
+
+  const { json } = await shopifyGraphql(admin, URL_REDIRECT_CREATE, {
+    urlRedirect: { path, target },
+  });
+  const body = json as {
+    data?: { urlRedirectCreate?: RedirectPayload };
+    errors?: Array<{ message?: string }>;
+  };
+  const error = redirectError(body.data?.urlRedirectCreate, body.errors);
+  return error ? { ok: false, error } : { ok: true };
+}
+
+async function updateRedirect(
+  admin: AdminClient,
+  id: string,
+  path: string,
+  target: string,
+): Promise<RedirectOutcome> {
+  const { json } = await shopifyGraphql(admin, URL_REDIRECT_UPDATE, {
+    id,
+    urlRedirect: { path, target },
+  });
+  const body = json as {
+    data?: { urlRedirectUpdate?: RedirectPayload };
+    errors?: Array<{ message?: string }>;
+  };
+  const error = redirectError(body.data?.urlRedirectUpdate, body.errors);
+  return error ? { ok: false, error } : { ok: true };
+}
+
+/** The redirect already registered for a path, if there is one. */
+async function findRedirect(
+  admin: AdminClient,
+  path: string,
+): Promise<{ id: string; target: string } | null> {
+  const { json } = await shopifyGraphql(admin, URL_REDIRECT_BY_PATH, {
+    // The path is quoted because it may contain spaces.
+    query: `path:"${path}"`,
+  });
+  const body = json as {
+    data?: {
+      urlRedirects?: { nodes?: Array<{ id: string; path?: string; target?: string }> };
+    };
+    errors?: Array<{ message?: string }>;
+  };
+  if (body.errors?.length) return null;
+  const nodes = body.data?.urlRedirects?.nodes ?? [];
+  // The search is fuzzy, so the exact path is preferred over the first hit.
+  const match = nodes.find((node) => node.path === path) ?? nodes[0] ?? null;
+  return match ? { id: match.id, target: match.target ?? "" } : null;
+}
+
+function redirectError(
+  payload: RedirectPayload | undefined,
+  errors: Array<{ message?: string }> | undefined,
+): string | null {
+  const message = userErrorMessage(payload?.userErrors);
+  if (errors?.length) {
+    return message || errors[0]?.message || "Shopify rejected the redirect";
+  }
+  return message || null;
+}
+
 export function checksum(value: Record<string, unknown>): string {
   return crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
+
+/**
+ * The internals the behavioural tests drive.
+ *
+ * The redirect rules — the path normalisation, the create-or-update choice, the
+ * conflict handling — are the kind of logic that compiles perfectly and still
+ * does the wrong thing on a merchant's store, so they are tested directly.
+ */
+export const __testing = {
+  createRedirect,
+  redirectSourcePath,
+};
 
 export type { AdminClient, ImportItemRow, ChannelCredential };

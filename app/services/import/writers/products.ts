@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
 import {
+  createRedirect,
   handleOf,
   nodeExists,
+  redirectSourcePath,
   shopifyGraphql,
   text,
   userErrorMessage,
@@ -54,6 +56,11 @@ const PRODUCT_BY_HANDLE = `#graphql
 const PRODUCT_EXISTS = `#graphql
   query ExistingProduct($id: ID!) {
     node(id: $id) { id }
+  }`;
+
+const PRODUCT_HANDLE = `#graphql
+  query ExistingProductHandle($id: ID!) {
+    product(id: $id) { handle }
   }`;
 
 const PRODUCT_UPDATE_MEDIA = `#graphql
@@ -133,7 +140,9 @@ const PUBLISHABLE_PUBLISH = `#graphql
   mutation PublishProduct($id: ID!, $input: [PublicationInput!]!) {
     publishablePublish(id: $id, input: $input) {
       publishable {
-        id
+        ... on Product {
+          id
+        }
       }
       userErrors { field message }
     }
@@ -1005,6 +1014,9 @@ export const productWriter: ResourceWriter = {
 
     let productId = existingId;
     let created = false;
+    // The handle the product ends up with, which is not necessarily the one that
+    // was sent: Shopify changes it when the requested one is already taken.
+    let productHandle = handleOf(payload);
 
     // Resolve collections first so they can be passed to productSet input
     const { collectionIds: resolvedCollections, error: collectionError } =
@@ -1018,7 +1030,7 @@ export const productWriter: ResourceWriter = {
       const body = json as {
         data?: {
           productSet?: {
-            product?: { id: string } | null;
+            product?: { id: string; handle?: string | null } | null;
             userErrors?: Array<{ field?: string[]; message: string }>;
           };
         };
@@ -1038,9 +1050,28 @@ export const productWriter: ResourceWriter = {
         );
       }
       productId = result.product.id;
+      productHandle = result.product.handle || productHandle;
       created = true;
 
       await recordMapping(item.externalId, productId, false);
+    } else {
+      // The product already exists, and its handle is whatever it ended up as
+      // when it was first created — which is not necessarily the one this
+      // payload asks for, because Shopify changes a handle that is already
+      // taken. The redirect has to point at the handle that actually exists.
+      const { json } = await shopifyGraphql(admin, PRODUCT_HANDLE, {
+        id: productId,
+      });
+      const body = json as {
+        data?: { product?: { handle?: string | null } | null };
+        errors?: Array<{ message?: string }>;
+      };
+      if (body.errors?.length) {
+        throw new Error(
+          body.errors[0]?.message ?? "Unable to read the product's handle",
+        );
+      }
+      productHandle = body.data?.product?.handle || productHandle;
     }
 
     const images = await ensureProductImages(admin, productId, payload);
@@ -1060,11 +1091,27 @@ export const productWriter: ResourceWriter = {
 
     const publishError = await publishProduct(admin, productId);
 
+    // The SaaS authorises the redirect by putting the old path in the payload;
+    // only the connector knows the handle the product ended up with, because a
+    // handle that was already taken comes back changed.
+    const redirectFrom = redirectSourcePath(payload);
+    let redirectError: string | null = null;
+    if (redirectFrom && productHandle) {
+      const outcome = await createRedirect(admin, {
+        from: redirectFrom,
+        target: `/products/${productHandle}`,
+      });
+      if (!outcome.ok) {
+        redirectError = `The product was imported, but the redirect from ${redirectFrom} was not created: ${outcome.error}`;
+      }
+    }
+
     const warning = [
       images.error,
       variantImageError,
       collectionError,
       publishError,
+      redirectError,
     ]
       .filter(Boolean)
       .join(" | ") || null;
@@ -1120,4 +1167,29 @@ export const productWriter: ResourceWriter = {
 };
 
 export default productWriter;
+
+/**
+ * Exposed for `scripts/test-product-media.mjs` and `scripts/test-metafields.mjs`.
+ *
+ * Those scripts drive the real media and metafield logic against a fake Shopify
+ * client and a stubbed `fetch`. The failures they guard against were invisible
+ * to the type system and to schema validation: the code compiled, every document
+ * was valid, and yet galleries came out empty and every product was rejected.
+ *
+ * They used to bundle `import-jobs.server.ts`, which held a copy of this logic
+ * that the writer had already superseded — so they proved the dead copy worked
+ * while the code that actually runs went untested. They now bundle this file.
+ */
+export const __testing = {
+  ensureProductImages,
+  verifyProductMedia,
+  productImages,
+  mediaFailure,
+  nodeStatus,
+  sourceFileName,
+  imageMimeType,
+  productMetafields,
+  metafieldKey,
+  productInput,
+};
 

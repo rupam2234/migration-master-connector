@@ -6,6 +6,11 @@
 // `ensureProductImages` against a fake Shopify client and a stubbed `fetch`, and
 // asserts on what actually ends up attached.
 //
+// The module under test is the writer that actually runs
+// (`writers/products.ts`). It used to bundle `import-jobs.server.ts`, which held
+// a copy of this logic that the writer had already superseded — so the test
+// proved the dead copy worked while the live writer went untested.
+//
 // Run with:  node scripts/test-product-media.mjs
 import { build } from "esbuild";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -15,33 +20,13 @@ import { pathToFileURL } from "node:url";
 
 const OUT_DIR = mkdtempSync(join(tmpdir(), "mm-media-"));
 const ENTRY = new URL(
-  "../app/services/import/import-jobs.server.ts",
+  "../app/services/import/writers/products.ts",
   import.meta.url,
 ).pathname.replace(/^\/([A-Za-z]:)/, "$1");
 
-// The module pulls in Prisma and the Shopify session layer at import time.
-// Neither is reachable here, so both are replaced with inert stubs; the media
-// code under test never touches them.
-//
-// The patterns match the specifier as written in the source (esbuild's onResolve
-// reports that, not a resolved absolute path).
-const STUBS = {
-  "shopify\\.server$": `
-    export const unauthenticated = { admin: async () => ({}) };
-    export default {};
-  `,
-  "db\\.server$": `
-    const noop = () => Promise.resolve(null);
-    export default new Proxy({}, { get: () => noop });
-  `,
-  "^@prisma/client$": `
-    export class PrismaClient {}
-    export const Prisma = {};
-    export default {};
-  `,
-};
-
-const outfile = join(OUT_DIR, "import-jobs.mjs");
+// The writer is self-contained: it imports `node:crypto` and the shared writer
+// helpers, and nothing else, so the bundle needs no infrastructure stubs.
+const outfile = join(OUT_DIR, "products-writer.mjs");
 await build({
   entryPoints: [ENTRY],
   outfile,
@@ -50,24 +35,6 @@ await build({
   platform: "node",
   target: "node20",
   logLevel: "error",
-  plugins: [
-    {
-      name: "stub-infrastructure",
-      setup(build) {
-        build.onResolve({ filter: /.*/ }, (args) => {
-          const key = Object.keys(STUBS).find((pattern) =>
-            new RegExp(pattern).test(args.path),
-          );
-          if (!key) return null;
-          return { path: key, namespace: "stub" };
-        });
-        build.onLoad({ filter: /.*/, namespace: "stub" }, (args) => ({
-          contents: STUBS[args.path],
-          loader: "js",
-        }));
-      },
-    },
-  ],
 });
 
 const { __testing } = await import(pathToFileURL(outfile).href);

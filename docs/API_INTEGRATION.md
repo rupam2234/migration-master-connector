@@ -106,6 +106,17 @@ Get job progress, per-item errors, and current cursor/checkpoint.
 
 **Response:**
 ```json
+{ "job": { "id": "...", "status": "RUNNING", "processed": 5, "totalItems": 25, "succeeded": 5, "failed": 0 } }
+```
+
+### 2.4 `POST /imports/:jobId/start`
+
+Process one bounded slice of the job (serverless-safe — never runs the whole job in one request). Returns the job with updated progress.
+
+**Response:**
+```json
+{ "job": { "id": "...", "status": "RUNNING", "processed": 10, "totalItems": 25, "succeeded": 9, "failed": 1 } }
+```
 
 ## 3. Resource writers (§Phase 3)
 
@@ -114,13 +125,27 @@ Get job progress, per-item errors, and current cursor/checkpoint.
 | Products | Products + variants + images | `productSet`, `stagedUploadsCreate` + `fileCreate` | — (reference pipeline) |
 | Pages | Online Store Pages | `pageCreate` / `pageUpdate` | no (`write_content`) |
 | Articles (posts) | Articles in a blog | `articleCreate` / `articleUpdate` | no (`write_content`) |
-| Collections (categories) | Smart/Custom Collections | `collectionCreate` / `collectionUpdate` | no (`write_content`) |
+| Collections (categories) | Smart/Custom Collections | `collectionCreate` / `collectionUpdate` | no (`write_products`) |
 | Customers | Customers | `customerCreate` | yes (`write_customers`) |
 | Coupons | Discount codes | `discountCodeBasicCreate` | yes (`write_discounts`) |
-| Orders | Draft orders | `draftOrderCreate` → `draftOrderComplete` | yes (`write_draftorders`) |
+| Orders | Draft orders | `draftOrderCreate` → `draftOrderComplete` | yes (`write_draft_orders`) |
+| URL redirects | Online Store URL redirects | `urlRedirectCreate` / `urlRedirectUpdate` | yes (`write_online_store_navigation`) |
+
+Two scope details that are easy to get wrong:
+
+- **Collections need `write_products`, not `write_content`.** Shopify rejects
+  `collectionCreate` / `collectionUpdate` without `write_products`.
+- **The scope is `write_draft_orders`, not `write_draftorders`.** Shopify's
+  configuration validation rejects the latter outright:
+  `"scopes: These scopes are invalid - [write_draftorders]"`.
 
 Posts require a `blogId` (merchant-configured — no safe default). Customers and orders
 require Shopify Protected Customer Data approval before App Store distribution.
+
+The full requested scope list lives in `app/scopes.server.ts` (`REQUIRED_SCOPES`),
+which is the single source of truth shared by the OAuth request, the app
+configuration toml and the connection status endpoint. `npm run verify:scopes`
+fails if the toml and the code disagree.
 
 ## 4. End-to-end sequence
 
@@ -156,16 +181,4 @@ re-created.
 - `REVERSE_MIGRATION_PLAN.md` — full 5-phase plan
 - `system design/WordPress to Shopify Migration System Design.md` — overall architecture
 - `scripts/test-mm-auth.mjs` — auth middleware test vectors (run with `node scripts/test-mm-auth.mjs`)
-
-{ "job": { "id": "...", "status": "RUNNING", "processed": 5, "totalItems": 25, "succeeded": 5, "failed": 0 } }
-```
-
-### 2.4 `POST /imports/:jobId/start`
-
-Process one bounded slice of the job (serverless-safe — never runs the whole job in one request). Returns the job with updated progress.
-
-**Response:**
-```json
-{ "job": { "id": "...", "status": "RUNNING", "processed": 10, "totalItems": 25, "succeeded": 9, "failed": 1 } }
-```
 

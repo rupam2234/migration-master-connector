@@ -158,23 +158,52 @@ query {
 
 # Access Scopes
 
-Current permissions:
+The requested scopes live in [`app/scopes.server.ts`](app/scopes.server.ts)
+(`REQUIRED_SCOPES`), which is the single source of truth. The same list appears
+in the app configuration toml, and `npm run verify:scopes` fails if the two
+drift apart.
 
 ```
-read_content
-read_products
+read_products              write_products
+read_content               write_content
 read_files
+read_orders                write_draft_orders
+read_customers             write_customers
+read_product_reviews
+read_discounts             write_discounts
+read_locations
+                            write_online_store_navigation
 ```
 
-These scopes allow the application to read:
+What they allow the application to do:
 
-- Products
-- Pages
-- Blogs
-- Articles
-- Files
+- **Products, variants and collections** — `write_products`. Collections need
+  `write_products`, not `write_content`: Shopify rejects `collectionCreate`
+  without it.
+- **Pages, blogs and articles** — `write_content`
+- **Files and media** — `read_files`
+- **Orders** — `read_orders` for reads, `write_draft_orders` for the
+  `draftOrderCreate` / `draftOrderComplete` pair
+- **Customers** — `write_customers` (Protected Customer Data approval is
+  required before App Store distribution)
+- **Coupons** — `write_discounts`
+- **Inventory locations** — `read_locations`
+- **Product reviews** — `read_product_reviews`
+- **URL redirects** — `write_online_store_navigation`
 
-Additional scopes will be introduced only when required.
+Two notes that are easy to get wrong:
+
+- The scope is `write_draft_orders`, **not** `write_draftorders`. Shopify's
+  configuration validation rejects the latter outright.
+- Shopify grants read access alongside write access to the same resource, so a
+  store holding `write_products` can read products even though `read_products`
+  does not appear in its granted scope list. `app/scopes.server.ts` accounts for
+  this so the dashboard does not ask a store to re-authorise for permissions it
+  already has.
+
+Adding or removing a scope invalidates the existing merchant grants for it, so
+the stores already connected will need to re-authorise. The dashboard shows a
+**Reconnect** prompt when that happens.
 
 ---
 

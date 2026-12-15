@@ -4,8 +4,13 @@
 // the authoritative answer to "does this merchant still need to re-authorise
 // after a scope change?" — no access tokens are read or printed.
 //
+// The required list comes from the app's own source of truth
+// (`app/scopes.server.ts`), so this cannot drift from what the app actually
+// asks Shopify for.
+//
 //   node --env-file=.env scripts/probe-scopes.mjs
 import { PrismaClient } from "@prisma/client";
+import { missingScopes, readCodeScopes } from "./scope-source.mjs";
 
 if (!process.env.DATABASE_URL) {
   console.error(
@@ -16,13 +21,7 @@ if (!process.env.DATABASE_URL) {
 }
 console.log(`database: ${new URL(process.env.DATABASE_URL).host}`);
 
-const NEEDED_NOW = [
-  "write_discounts",
-  "write_customers",
-  "write_draft_orders",
-];
-// Already held before this change, so these resources work either way.
-const ALREADY = ["write_content", "write_products"];
+const REQUIRED = readCodeScopes();
 
 const params = new URLSearchParams(process.env.DATABASE_URL);
 params.set("pgbouncer", "false");
@@ -44,23 +43,24 @@ try {
   }
 
   for (const session of sessions) {
-    const held = new Set(
-      (session.scope ?? "")
-        .split(",")
-        .map((entry) => entry.trim())
-        .filter(Boolean),
-    );
-    const missing = NEEDED_NOW.filter((scope) => !held.has(scope));
-    const have = ALREADY.filter((scope) => held.has(scope));
+    const missing = missingScopes(session.scope, REQUIRED);
 
     console.log(`\n${session.shop}`);
     console.log(`  granted: ${session.scope || "(not recorded)"}`);
-    console.log(`  working without reconnect: ${have.join(", ") || "none"}`);
-    console.log(
-      missing.length
-        ? `  NEEDS RECONNECT for: ${missing.join(", ")}`
-        : "  up to date — no reconnect needed",
-    );
+    if (missing === null) {
+      console.log(
+        "  scope unknown — the session predates scope tracking, so this store\n" +
+          "  has to re-authorise for the app to be sure what it holds",
+      );
+    } else if (missing.length === 0) {
+      console.log("  up to date — no reconnect needed");
+    } else {
+      console.log(`  NEEDS RECONNECT for: ${missing.join(", ")}`);
+      console.log(
+        "  → the dashboard's Connect link re-authorises the store; without it\n" +
+          "    these resources fail with \"Not authorized\" part way through",
+      );
+    }
   }
 } finally {
   await prisma.$disconnect();

@@ -1,6 +1,7 @@
 import type { LoaderFunctionArgs, ActionFunctionArgs } from "react-router";
 import db from "../db.server";
 import { mmErrorResponse, verifyMmRequest } from "../services/auth/verify-mm-request.server";
+import { missingScopes, REQUIRED_SCOPES } from "../scopes.server";
 
 /**
  * GET /api/mm/v1/connection/status — REVERSE_MIGRATION_PLAN.md §2.1.
@@ -70,6 +71,19 @@ export async function loader({ request }: LoaderFunctionArgs) {
                       : null,
               }
             : null,
+        // Which scopes this store has not approved yet.
+        //
+        // A store that authorised the app before a scope was added still holds
+        // the old, narrower grant. Every write it is missing then fails with
+        // "Not authorized" part way through an import, which reads like a bug
+        // rather than something the merchant can fix. Reporting the gap here
+        // lets the dashboard offer a reconnect link instead.
+        //
+        // `null` means the granted scopes are unknown — a session predating
+        // scope tracking — which is not the same as "missing these scopes".
+        scopesKnown: Boolean(session?.scope?.trim()),
+        missingScopes: missingScopes(session?.scope),
+        requiredScopes: [...REQUIRED_SCOPES],
         serverTimeUtc: new Date().toISOString(),
     });
 

@@ -26,6 +26,11 @@ export async function loader({ request }: LoaderFunctionArgs) {
 
   const shop = url.searchParams.get("shop");
   const connectionId = url.searchParams.get("connectionId");
+  // A store that is already connected still has to approve a new scope when
+  // the app's scope list grows. Shopify only grants a wider scope set through
+  // a fresh OAuth round trip, so the SaaS asks for that explicitly with
+  // `reauthorize=1`.
+  const reauthorize = url.searchParams.get("reauthorize") === "1";
 
   if (!shop) {
     throw new Response("Missing shop domain", {
@@ -51,7 +56,18 @@ export async function loader({ request }: LoaderFunctionArgs) {
     return redirect(`/auth/login?shop=${encodeURIComponent(normalizedShop)}`);
   }
 
-  if (await validateReverseConnect(normalizedShop, connectionId)) {
+  if (
+    await validateReverseConnect(normalizedShop, connectionId, {
+      allowConnected: reauthorize,
+    })
+  ) {
+    // The intent cookie is what tells /app which project this OAuth round
+    // trip was for. On a re-authorisation the project is already CONNECTED,
+    // so the cookie is not needed to activate it — and omitting it means a
+    // re-authorisation can never flip a project's state by accident.
+    if (reauthorize) {
+      return redirect(`/auth/login?shop=${encodeURIComponent(normalizedShop)}`);
+    }
     return redirect(`/auth/login?shop=${encodeURIComponent(normalizedShop)}`, {
       headers: {
         "Set-Cookie": await mmConnectCookie.serialize(connectionId),

@@ -11,8 +11,12 @@ embedded = true
 #   write_discounts      — coupons        (`discountCodeBasicCreate`)
 #   write_customers      — customers      (`customerCreate`)
 #   write_draft_orders   — orders         (`draftOrderCreate` / `draftOrderComplete`)
+#   write_online_store_navigation — URL redirects (`urlRedirectCreate`)
+#   write_products       — products AND collections (`collectionCreate`)
 #
-# `write_content` already covers pages, articles and collections.
+# `write_content` covers pages, articles and blogs. It does NOT cover
+# collections: Shopify requires `write_products` for `collectionCreate` and
+# `collectionUpdate`, so that scope is required for the categories import.
 #
 # Note the scope is `write_draft_orders`, not `write_draftorders`. Shopify's
 # version validation rejects the latter outright:
@@ -22,7 +26,12 @@ embedded = true
 # authorisation Shopify asks each connected store to re-approve. For customers,
 # App Store distribution additionally requires Shopify's Protected Customer Data
 # review, since customerCreate writes PII.
-scopes = "read_products,write_products,read_content,write_content,read_files,read_orders,write_draft_orders,read_customers,write_customers,read_product_reviews,read_discounts,write_discounts,read_locations"
+#
+# This list MUST match `REQUIRED_SCOPES` in app/scopes.server.ts, which is what
+# the OAuth request is built from. `npm run verify:scopes` fails if the two
+# ever disagree — they used to drift apart silently, with the app asking for a
+# read-only set of scopes while this file listed the full write set.
+scopes = "read_products,write_products,read_content,write_content,read_files,read_orders,write_draft_orders,read_customers,write_customers,read_product_reviews,read_discounts,write_discounts,read_locations,write_online_store_navigation"
 
 [webhooks]
 api_version = "2026-07"
@@ -30,6 +39,14 @@ api_version = "2026-07"
   [[webhooks.subscriptions]]
   uri = "/webhooks/app/uninstalled"
   topics = ["app/uninstalled"]
+
+  # Keeps `Session.scope` current when a merchant changes what the app may
+  # access. Without it the stored scope is whatever was granted at install
+  # time, so the dashboard cannot tell a store that still needs to approve a
+  # scope from one that has already approved it.
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/app/scopes_update"
+  topics = ["app/scopes_update"]
 
 [auth]
 redirect_urls = [

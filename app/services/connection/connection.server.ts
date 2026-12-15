@@ -364,6 +364,49 @@ export async function getChannelSecret(
 export async function validateReverseConnect(
     shopDomain: string,
     connectionId: string,
+    options: { allowConnected?: boolean } = {},
+): Promise<boolean> {
+    if (!UUID_RE.test(connectionId)) return false;
+
+    // A store that is already CONNECTED may still re-authorise, because adding
+    // a scope invalidates the grant Shopify issued earlier. The merchant has
+    // to be able to approve the new scope somehow, and the OAuth round trip
+    // is the only way that happens.
+    //
+    // Re-authorising must NOT change the channel's state: the project stays
+    // CONNECTED, and only the Shopify session picks up the wider scope set.
+    // `markReverseConnected` still only flips PENDING rows, so an already
+    // connected project is left alone.
+    const rows = options.allowConnected
+        ? await sql`
+            SELECT id
+            FROM migration_connections
+            WHERE id = ${connectionId}::uuid
+              AND LOWER(destination_address) = ${normalizeShop(shopDomain)}
+              AND destination_platform = 'Shopify'
+              AND destination_status IN ('PENDING', 'CONNECTED')
+            LIMIT 1
+        `
+        : await sql`
+            SELECT id
+            FROM migration_connections
+            WHERE id = ${connectionId}::uuid
+              AND LOWER(destination_address) = ${normalizeShop(shopDomain)}
+              AND destination_platform = 'Shopify'
+              AND destination_status = 'PENDING'
+            LIMIT 1
+        `;
+
+    return rows.length > 0;
+}
+
+/**
+ * Whether a project is already connected, i.e. whether its store would need
+ * to re-authorise rather than connect for the first time.
+ */
+export async function isReverseConnected(
+    shopDomain: string,
+    connectionId: string,
 ): Promise<boolean> {
     if (!UUID_RE.test(connectionId)) return false;
 
@@ -373,7 +416,7 @@ export async function validateReverseConnect(
         WHERE id = ${connectionId}::uuid
           AND LOWER(destination_address) = ${normalizeShop(shopDomain)}
           AND destination_platform = 'Shopify'
-          AND destination_status = 'PENDING'
+          AND destination_status = 'CONNECTED'
         LIMIT 1
     `;
 
