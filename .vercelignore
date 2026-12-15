@@ -1,0 +1,12 @@
+# Keep local environment files out of deployment uploads.
+# The connector's .env and .env.local hold live secrets: the database URL, the
+# Shopify API credentials and the channel signing secrets. The remote build
+# gets the same values from the Vercel project's environment settings, so these
+# files must never be shipped as part of the source bundle.
+.env*
+.vercel
+
+# Build artefacts and logs
+node_modules
+build
+*.log
