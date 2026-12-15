@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import sql from "../../db/server";
+import db from "../../db.server";
 
 /**
  * Connection services for the two Migration Master flows.
@@ -249,9 +250,117 @@ export async function activateReverseChannelForShop(
 
 
 /**
- * Validates a reverse-flow connect URL against a PENDING project row.
- * `connectionId` must be a UUID (migration_connections primary key).
+ * Regenerates the channel secret for a reverse-flow connection.
+ *
+ * Returns the new secret exactly once — the caller (embedded app UI) must
+ * display it to the merchant immediately and never persist it in browser
+ * state. If the connection doesn't exist or isn't a Shopify destination,
+ * returns null.
  */
+export async function regenerateChannelSecret(
+  connectionId: string,
+): Promise<string | null> {
+  if (!UUID_RE.test(connectionId)) return null;
+
+  const newSecret = generateChannelSecret();
+  const result = await sql`
+    UPDATE migration_connections
+    SET destination_credentials = jsonb_set(
+      COALESCE(destination_credentials, '{}'::jsonb),
+      '{channelSecret}',
+      to_jsonb(${newSecret})
+    )
+    WHERE id = ${connectionId}::uuid
+      AND destination_platform = 'Shopify'
+    RETURNING id
+  `;
+
+  return result.length > 0 ? newSecret : null;
+}
+
+/**
+ * Fetch import jobs for a connection, newest first, with their items.
+ * Used by the Jobs dashboard in the embedded app UI.
+ */
+export type ImportJobSummary = {
+  id: string;
+  resource: string;
+  status: string;
+  totalItems: number;
+  processed: number;
+  succeeded: number;
+  failed: number;
+  skipped: number;
+  updated: number;
+  verifying: number;
+  error: string | null;
+  createdAt: Date;
+  items: Array<{
+    externalId: string;
+    status: string;
+    stage: string | null;
+    error: string | null;
+    shopifyId: string | null;
+  }>;
+};
+
+export async function getImportJobsForConnection(
+  connectionId: string,
+): Promise<ImportJobSummary[]> {
+  if (!UUID_RE.test(connectionId)) return [];
+
+  const jobs = await db.importJob.findMany({
+    where: { connectionId },
+    include: { items: { orderBy: { createdAt: "asc" } } },
+    orderBy: { createdAt: "desc" },
+    take: 50,
+  });
+
+  return jobs.map((job) => {
+    const count = (status: string) =>
+      job.items.filter((item) => item.status === status).length;
+    const succeeded = count("SUCCEEDED");
+    const updated = count("UPDATED");
+    const failed = count("FAILED");
+    const skipped = count("SKIPPED");
+    const verifying = count("VERIFYING");
+
+    return {
+      id: job.id,
+      resource: job.resource,
+      status: job.status,
+      totalItems: job.totalItems,
+      processed: succeeded + updated + failed + skipped,
+      succeeded,
+      updated,
+      failed,
+      skipped,
+      verifying,
+      error: job.error,
+      createdAt: job.createdAt,
+      items: job.items.map((item) => ({
+        externalId: item.externalId,
+        status: item.status,
+        stage: item.stage,
+        error: item.error,
+        shopifyId: item.shopifyId,
+      })),
+    };
+  });
+}
+
+/**
+ * Returns the channel secret for a connection, if one exists.
+ *
+ * Intended for one-time reveal in the embedded UI only — never include this
+ * in loader data sent to the browser by default.
+ */
+export async function getChannelSecret(
+  connectionId: string,
+): Promise<string | null> {
+  const credential = await getCredentialByConnectionId(connectionId);
+  return credential?.secret ?? null;
+}
 export async function validateReverseConnect(
     shopDomain: string,
     connectionId: string,
