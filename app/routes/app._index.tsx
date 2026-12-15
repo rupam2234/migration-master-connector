@@ -57,15 +57,10 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       shopifyId: string | null;
     }>;
   }> = [];
-  let hiddenJobCount = 0;
   if (reverse?.connectionId) {
-    // One row beyond the limit is read so the log can say how many older runs
-    // it is leaving out, without reading all of them.
-    const recent = await getImportJobsForConnection(reverse.connectionId, {
-      limit: IMPORT_JOB_LOG_LIMIT + 1,
+    jobs = await getImportJobsForConnection(reverse.connectionId, {
+      limit: IMPORT_JOB_LOG_LIMIT,
     });
-    hiddenJobCount = Math.max(0, recent.length - IMPORT_JOB_LOG_LIMIT);
-    jobs = recent.slice(0, IMPORT_JOB_LOG_LIMIT);
   }
 
   return {
@@ -80,7 +75,6 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     reverseSecretConfigured: Boolean(reverse?.secret),
     reverseConnectionId: reverse?.connectionId ?? null,
     reverseJobs: jobs,
-    reverseJobsHidden: hiddenJobCount,
   };
 };
 
@@ -138,7 +132,6 @@ export default function Index() {
     reverseSecretConfigured,
     reverseConnectionId,
     reverseJobs,
-    reverseJobsHidden,
   } = useLoaderData<typeof loader>();
 
   // Activation fallback (cookie may have been dropped by the browser).
@@ -304,28 +297,9 @@ export default function Index() {
           </s-box>
         )}
 
-        <s-box paddingBlockStart="base">
-          <s-stack gap="small">
-            <s-text tone="neutral">Store</s-text>
-            <s-text>{shop}</s-text>
-            {reverseConnectionId && (
-              <>
-                <s-text tone="neutral">Import project ID</s-text>
-                <s-stack gap="small" direction="inline">
-                  <s-text>{reverseConnectionId}</s-text>
-                  <s-button
-                    variant="secondary"
-                    onClick={() => {
-                      navigator.clipboard.writeText(reverseConnectionId);
-                    }}
-                  >
-                    Copy
-                  </s-button>
-                </s-stack>
-              </>
-            )}
-          </s-stack>
-        </s-box>
+        {/* The store domain and the import project ID are deliberately not
+            shown: the merchant is already looking at their own store, and the
+            project ID is an internal handle that only the dashboard needs. */}
 
         {/* Channel secret management — only when a connection exists. */}
         {reverseConnectionId && reverseSecretConfigured && (
@@ -475,13 +449,6 @@ export default function Index() {
                       })}
                     </s-table-body>
                   </s-table>
-                  {reverseJobsHidden > 0 && (
-                    <s-text tone="neutral">
-                      Showing the {IMPORT_JOB_LOG_LIMIT} most recent runs.{" "}
-                      {reverseJobsHidden} older run
-                      {reverseJobsHidden === 1 ? "" : "s"} not shown.
-                    </s-text>
-                  )}
                 </s-box>
               )}
             </s-stack>
