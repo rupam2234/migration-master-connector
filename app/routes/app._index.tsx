@@ -1,8 +1,4 @@
-import type {
-  HeadersFunction,
-  LoaderFunctionArgs,
-  ActionFunctionArgs,
-} from "react-router";
+import type { Route } from "./+types/app._index";
 import { data, useFetcher, useLoaderData } from "react-router";
 import { useEffect, useState } from "react";
 import { authenticate } from "../shopify.server";
@@ -26,7 +22,7 @@ import {
   truncate,
 } from "../services/import/job-log";
 
-export const loader = async ({ request }: LoaderFunctionArgs) => {
+export const loader = async ({ request }: Route.LoaderArgs) => {
   const { session } = await authenticate.admin(request);
 
   const [outbound, reverse] = await Promise.all([
@@ -85,7 +81,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
  * in-admin consent is the deterministic safety net (see
  * activateReverseChannelForShop docs for the exactly-one guard).
  */
-export async function action({ request }: ActionFunctionArgs) {
+export async function action({ request }: Route.ActionArgs) {
   const { session } = await authenticate.admin(request);
   const formData = await request.formData();
   const action = formData.get("action");
@@ -103,10 +99,7 @@ export async function action({ request }: ActionFunctionArgs) {
   if (action === "regenerate-secret") {
     const connectionId = formData.get("connectionId") as string;
     const newSecret = await regenerateChannelSecret(connectionId);
-    return data(
-      { newSecret },
-      { status: newSecret ? 200 : 404 },
-    );
+    return data({ newSecret }, { status: newSecret ? 200 : 404 });
   }
 
   // ── Channel activation (existing) ────────────────────────────────────
@@ -136,14 +129,14 @@ export default function Index() {
 
   // Activation fallback (cookie may have been dropped by the browser).
   const activationFetcher = useFetcher();
-  const fallbackState = (activationFetcher.data as { activated?: boolean } | undefined)
-    ?.activated;
+  const fallbackState = (
+    activationFetcher.data as { activated?: boolean } | undefined
+  )?.activated;
 
   // Secret management (reveal / regenerate).
   const secretFetcher = useFetcher();
   const secretResult = secretFetcher.data as
-    | { revealedSecret?: string | null; newSecret?: string | null }
-    | undefined;
+    { revealedSecret?: string | null; newSecret?: string | null } | undefined;
   const [revealedSecret, setRevealedSecret] = useState<string | null>(
     secretResult?.revealedSecret ?? null,
   );
@@ -157,9 +150,9 @@ export default function Index() {
 
   // Jobs dashboard — auto-refresh while any job is running.
   const jobsFetcher = useFetcher();
-  const [jobsPollTimer, setJobsPollTimer] = useState<
-    ReturnType<typeof setTimeout> | null
-  >(null);
+  const [jobsPollTimer, setJobsPollTimer] = useState<ReturnType<
+    typeof setTimeout
+  > | null>(null);
 
   const hasRunningJobs = reverseJobs.some(
     (job) => job.status === "QUEUED" || job.status === "RUNNING",
@@ -265,13 +258,11 @@ export default function Index() {
         {reverseStatus === "PENDING" && reverseSecretConfigured && (
           <s-box paddingBlockStart="base">
             <s-stack gap="small">
-              <s-text tone="neutral">
-                Connection hand-off not completed?
-              </s-text>
+              <s-text tone="neutral">Connection hand-off not completed?</s-text>
               <s-text>
                 Some browsers block third-party cookies during installation.
-                Activating here confirms you want this store linked to
-                Migration Master imports.
+                Activating here confirms you want this store linked to Migration
+                Master imports.
               </s-text>
               {fallbackState === false ? (
                 <s-banner tone="warning">
@@ -328,7 +319,10 @@ export default function Index() {
                     onClick={() => {
                       if (secretFetcher.state === "idle") {
                         secretFetcher.submit(
-                          { action: "reveal-secret", connectionId: reverseConnectionId },
+                          {
+                            action: "reveal-secret",
+                            connectionId: reverseConnectionId,
+                          },
                           { method: "post" },
                         );
                       }
@@ -345,13 +339,18 @@ export default function Index() {
                   onClick={() => {
                     if (secretFetcher.state === "idle") {
                       secretFetcher.submit(
-                        { action: "regenerate-secret", connectionId: reverseConnectionId },
+                        {
+                          action: "regenerate-secret",
+                          connectionId: reverseConnectionId,
+                        },
                         { method: "post" },
                       );
                     }
                   }}
                 >
-                  {secretFetcher.state !== "idle" ? "Regenerating…" : "Regenerate secret"}
+                  {secretFetcher.state !== "idle"
+                    ? "Regenerating…"
+                    : "Regenerate secret"}
                 </s-button>
                 {showSecret && revealedSecret && (
                   <s-button
@@ -375,8 +374,8 @@ export default function Index() {
               <s-text tone="neutral">Import jobs</s-text>
               {reverseJobs.length === 0 ? (
                 <s-text tone="neutral">
-                  No import jobs yet. Start an import from your Migration
-                  Master dashboard.
+                  No import jobs yet. Start an import from your Migration Master
+                  dashboard.
                 </s-text>
               ) : (
                 <s-box paddingBlockStart="small">
@@ -489,7 +488,6 @@ export default function Index() {
   );
 }
 
-export const headers: HeadersFunction = (headersArgs) => {
+export const headers: Route.HeadersFunction = (headersArgs) => {
   return boundary.headers(headersArgs);
 };
-
