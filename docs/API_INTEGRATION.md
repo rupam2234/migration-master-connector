@@ -179,6 +179,6 @@ re-created.
 ## Related documents
 
 - `REVERSE_MIGRATION_PLAN.md` — full 5-phase plan
-- `system design/WordPress to Shopify Migration System Design.md` — overall architecture
+- Migration Master SaaS repository: `docs/architecture/system-design/WordPress to Shopify Migration System Design.md` — overall architecture
 - `scripts/test-mm-auth.mjs` — auth middleware test vectors (run with `node scripts/test-mm-auth.mjs`)
 
