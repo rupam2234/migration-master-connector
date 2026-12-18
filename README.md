@@ -108,6 +108,18 @@ cp .env.example .env
 
 Configure your Shopify credentials.
 
+For shared import-tick capacity across connector instances, configure Upstash
+Redis with either `KV_REST_API_URL` and `KV_REST_API_TOKEN` or
+`UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`. These credentials stay
+server-side. Without them, the connector uses conservative per-instance
+emergency limits; it does not fail open to unlimited imports.
+
+Run the standalone limiter test with:
+
+```bash
+npm run test:capacity
+```
+
 ---
 
 # Local Development

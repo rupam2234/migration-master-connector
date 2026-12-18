@@ -118,6 +118,27 @@ Process one bounded slice of the job (serverless-safe — never runs the whole j
 { "job": { "id": "...", "status": "RUNNING", "processed": 10, "totalItems": 25, "succeeded": 9, "failed": 1 } }
 ```
 
+The endpoint admits only one active tick per import job and also enforces shared
+global, project-connection, and Shopify-store limits. When capacity is full, it
+returns temporary backpressure before processing any item:
+
+```http
+HTTP/1.1 503 Service Unavailable
+Retry-After: 1
+```
+
+```json
+{
+  "error": {
+    "code": "CAPACITY_EXCEEDED",
+    "message": "Migration capacity is busy; retry shortly"
+  }
+}
+```
+
+The caller should preserve the 503 status and retry after the indicated delay.
+A 503 is not an import-item failure and does not change the job's durable state.
+
 ## 3. Resource writers (§Phase 3)
 
 | Resource | Shopify target | GraphQL mutation | New scope? |
