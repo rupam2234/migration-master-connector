@@ -22,6 +22,12 @@ import {
   truncate,
 } from "../services/import/job-log";
 
+// The channel secret section is intentionally hidden while the Migration Master
+// dashboard remains the supported way to view and rotate the secret. The
+// reveal/regenerate actions, fetchers and handlers stay wired up — the section
+// is simply not rendered — so the function keeps working if this is turned off.
+const HIDE_CHANNEL_SECRET_SECTION = true;
+
 export const loader = async ({ request }: Route.LoaderArgs) => {
   const { session } = await authenticate.admin(request);
 
@@ -205,8 +211,7 @@ export default function Index() {
     <s-page heading="Migration Master">
       <s-section heading="Connection overview">
         <s-paragraph>
-          This store is linked to Migration Master through two secure channels.
-          Manage both from your Migration Master dashboard.
+          This store is linked to Migration Master for secured import and export channel.
         </s-paragraph>
 
         <s-box paddingBlockStart="base">
@@ -227,7 +232,7 @@ export default function Index() {
             {/* Reverse: content imports */}
             {reverseActive ? (
               <StatusBanner tone="success">
-                Import channel active — WordPress content can be imported into
+                Import channel active. WordPress content can be imported into
                 this store. All imports are verified and logged.
               </StatusBanner>
             ) : reverseStatus === "CONNECTED" ? (
@@ -293,7 +298,7 @@ export default function Index() {
             project ID is an internal handle that only the dashboard needs. */}
 
         {/* Channel secret management — only when a connection exists. */}
-        {reverseConnectionId && reverseSecretConfigured && (
+        {!HIDE_CHANNEL_SECRET_SECTION && reverseConnectionId && reverseSecretConfigured && (
           <s-box paddingBlockStart="base">
             <s-stack gap="small">
               <s-text tone="neutral">Channel secret</s-text>
