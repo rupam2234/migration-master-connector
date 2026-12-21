@@ -211,7 +211,8 @@ export default function Index() {
     <s-page heading="Migration Master">
       <s-section heading="Connection overview">
         <s-paragraph>
-          This store is linked to Migration Master for secured import and export channel.
+          This store is linked to Migration Master for secured import and export
+          channel.
         </s-paragraph>
 
         <s-box paddingBlockStart="base">
@@ -219,7 +220,7 @@ export default function Index() {
             {/* Outbound: data access */}
             {outboundConnected ? (
               <StatusBanner tone="success">
-                Data access active — Migration Master can securely read this
+                Data access active. Migration Master can securely read this
                 store's products, pages, blogs, and files.
               </StatusBanner>
             ) : (
@@ -271,7 +272,7 @@ export default function Index() {
               </s-text>
               {fallbackState === false ? (
                 <s-banner tone="warning">
-                  Could not activate automatically — multiple pending projects
+                  Could not activate automatically, multiple pending projects
                   are targeting this store. Finish each one via its Connect
                   Shopify link on the Migration Master dashboard.
                 </s-banner>
@@ -298,26 +299,48 @@ export default function Index() {
             project ID is an internal handle that only the dashboard needs. */}
 
         {/* Channel secret management — only when a connection exists. */}
-        {!HIDE_CHANNEL_SECRET_SECTION && reverseConnectionId && reverseSecretConfigured && (
-          <s-box paddingBlockStart="base">
-            <s-stack gap="small">
-              <s-text tone="neutral">Channel secret</s-text>
-              <s-text>
-                HMAC signing key used to authenticate Migration Master import
-                requests. Shown once — copy it now.
-              </s-text>
-              <s-stack gap="small" direction="inline">
-                {showSecret && revealedSecret ? (
-                  <>
-                    <s-text tone="critical">{revealedSecret}</s-text>
+        {!HIDE_CHANNEL_SECRET_SECTION &&
+          reverseConnectionId &&
+          reverseSecretConfigured && (
+            <s-box paddingBlockStart="base">
+              <s-stack gap="small">
+                <s-text tone="neutral">Channel secret</s-text>
+                <s-text>
+                  HMAC signing key used to authenticate Migration Master import
+                  requests. Shown once — copy it now.
+                </s-text>
+                <s-stack gap="small" direction="inline">
+                  {showSecret && revealedSecret ? (
+                    <>
+                      <s-text tone="critical">{revealedSecret}</s-text>
+                      <s-button
+                        variant="secondary"
+                        onClick={() => setShowSecret(false)}
+                      >
+                        Hide secret
+                      </s-button>
+                    </>
+                  ) : (
                     <s-button
                       variant="secondary"
-                      onClick={() => setShowSecret(false)}
+                      disabled={secretFetcher.state !== "idle"}
+                      onClick={() => {
+                        if (secretFetcher.state === "idle") {
+                          secretFetcher.submit(
+                            {
+                              action: "reveal-secret",
+                              connectionId: reverseConnectionId,
+                            },
+                            { method: "post" },
+                          );
+                        }
+                      }}
                     >
-                      Hide secret
+                      {secretFetcher.state !== "idle"
+                        ? "Loading…"
+                        : "Show secret"}
                     </s-button>
-                  </>
-                ) : (
+                  )}
                   <s-button
                     variant="secondary"
                     disabled={secretFetcher.state !== "idle"}
@@ -325,7 +348,7 @@ export default function Index() {
                       if (secretFetcher.state === "idle") {
                         secretFetcher.submit(
                           {
-                            action: "reveal-secret",
+                            action: "regenerate-secret",
                             connectionId: reverseConnectionId,
                           },
                           { method: "post" },
@@ -334,43 +357,23 @@ export default function Index() {
                     }}
                   >
                     {secretFetcher.state !== "idle"
-                      ? "Loading…"
-                      : "Show secret"}
+                      ? "Regenerating…"
+                      : "Regenerate secret"}
                   </s-button>
-                )}
-                <s-button
-                  variant="secondary"
-                  disabled={secretFetcher.state !== "idle"}
-                  onClick={() => {
-                    if (secretFetcher.state === "idle") {
-                      secretFetcher.submit(
-                        {
-                          action: "regenerate-secret",
-                          connectionId: reverseConnectionId,
-                        },
-                        { method: "post" },
-                      );
-                    }
-                  }}
-                >
-                  {secretFetcher.state !== "idle"
-                    ? "Regenerating…"
-                    : "Regenerate secret"}
-                </s-button>
-                {showSecret && revealedSecret && (
-                  <s-button
-                    variant="secondary"
-                    onClick={() => {
-                      navigator.clipboard.writeText(revealedSecret);
-                    }}
-                  >
-                    Copy
-                  </s-button>
-                )}
+                  {showSecret && revealedSecret && (
+                    <s-button
+                      variant="secondary"
+                      onClick={() => {
+                        navigator.clipboard.writeText(revealedSecret);
+                      }}
+                    >
+                      Copy
+                    </s-button>
+                  )}
+                </s-stack>
               </s-stack>
-            </s-stack>
-          </s-box>
-        )}
+            </s-box>
+          )}
 
         {/* Jobs dashboard — import history and live progress. */}
         {reverseConnectionId && (
@@ -469,9 +472,8 @@ export default function Index() {
 
       <s-section slot="aside" heading="Security">
         <s-paragraph>
-          Every request between Migration Master and your store is
-          cryptographically signed and verified. Secrets are never displayed or
-          stored in your browser.
+          Your store connection is secure. Your credentials remain private and
+          are never exposed in your browser.
         </s-paragraph>
       </s-section>
 
