@@ -205,6 +205,9 @@ export default function Index() {
   const outboundConnected = outboundStatus === "CONNECTED";
   const reverseActive =
     reverseStatus === "CONNECTED" && reverseSecretConfigured;
+  // A store that is already linked is not an un-linked store waiting on OAuth —
+  // the failure path should reflect that instead of sounding like a dead end.
+  const storeLinked = outboundConnected;
   const dashboardUrl = `https://migrationmaster.online/dashboard/${encodeURIComponent(shop)}`;
 
   return (
@@ -271,11 +274,19 @@ export default function Index() {
                 Master imports.
               </s-text>
               {fallbackState === false ? (
-                <s-banner tone="warning">
-                  Could not activate automatically, multiple pending projects
-                  are targeting this store. Finish each one via its Connect
-                  Shopify link on the Migration Master dashboard.
-                </s-banner>
+                storeLinked ? (
+                  // The store is linked already — show the connected state
+                  // instead of a warning about ambiguous projects.
+                  <s-banner tone="success">
+                    Connected. This store is already linked to Migration Master.
+                  </s-banner>
+                ) : (
+                  <s-banner tone="warning">
+                    Could not activate automatically, multiple pending projects
+                    are targeting this store. Finish each one via its Connect
+                    Shopify link on the Migration Master dashboard.
+                  </s-banner>
+                )
               ) : null}
               <s-button
                 variant="primary"
@@ -307,7 +318,7 @@ export default function Index() {
                 <s-text tone="neutral">Channel secret</s-text>
                 <s-text>
                   HMAC signing key used to authenticate Migration Master import
-                  requests. Shown once — copy it now.
+                  requests. Shown once. Copy it now.
                 </s-text>
                 <s-stack gap="small" direction="inline">
                   {showSecret && revealedSecret ? (
