@@ -41,6 +41,8 @@
  *   write_discounts            — `discountCodeBasicCreate`
  *   read_locations             — the inventory location picker
  *   write_online_store_navigation — `urlRedirectCreate` / `urlRedirectUpdate`
+ *   write_publications          — `publishablePublish` (publishes imported
+ *                                products/collections to the online store)
  *
  * Note the scope name is `write_draft_orders`, not `write_draftorders`.
  * Shopify's configuration validation rejects the latter outright:
@@ -61,6 +63,7 @@ export const REQUIRED_SCOPES = [
   "write_discounts",
   "read_locations",
   "write_online_store_navigation",
+  "write_publications",
 ] as const;
 
 export type RequiredScope = (typeof REQUIRED_SCOPES)[number];
@@ -100,6 +103,11 @@ export const WRITE_SCOPE_READ_ACCESS: Record<string, string[]> = {
   write_draft_orders: [],
   // URL redirects have no read scope.
   write_online_store_navigation: [],
+  // Publications: this write scope grants read access to the same resource, but
+  // the app itself never requests a `read_publications` scope (it only writes),
+  // so the entry is empty — the verify script rejects implications naming
+  // scopes the app does not request.
+  write_publications: [],
 };
 
 /**
