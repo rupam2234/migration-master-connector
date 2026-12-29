@@ -48,6 +48,21 @@ api_version = "2026-07"
   uri = "/webhooks/app/scopes_update"
   topics = ["app/scopes_update"]
 
+  # Mandatory compliance webhooks required for App Store distribution.
+  # Shopify will reject submissions without these three subscriptions and
+  # the handler implementations behind them.
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/customers/data_request"
+  topics = ["customers/data_request"]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/customers/redact"
+  topics = ["customers/redact"]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/shop/redact"
+  topics = ["shop/redact"]
+
 [auth]
 redirect_urls = [
   "https://shopify.migrationmaster.online/auth/callback"

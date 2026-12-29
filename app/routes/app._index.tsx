@@ -500,6 +500,11 @@ export default function Index() {
               Migration Master home
             </s-link>
           </s-list-item>
+          <s-list-item>
+            <s-link href="https://migrationmaster.online/privacy-policy" target="_top">
+              Privacy Policy
+            </s-link>
+          </s-list-item>
         </s-unordered-list>
       </s-section>
     </s-page>

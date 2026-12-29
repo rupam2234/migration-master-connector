@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import {
   createRedirect,
   handleOf,
@@ -6,15 +5,12 @@ import {
   redirectSourcePath,
   shopifyGraphql,
   text,
-  userErrorMessage,
 } from "../writer-shared";
 import type {
   ImportResolution,
-  ImportWriteContext,
   ImportWriteResult,
   ResourceWriter,
 } from "../resource-writer";
-import type { ChannelCredential } from "../../connection/connection.server";
 
 /**
  * WordPress / WooCommerce products → Shopify products.
