@@ -32,7 +32,7 @@ embedded = true
 # the OAuth request is built from. `npm run verify:scopes` fails if the two
 # ever disagree — they used to drift apart silently, with the app asking for a
 # read-only set of scopes while this file listed the full write set.
-scopes = "read_products,write_products,read_content,write_content,read_files,read_orders,write_draft_orders,read_customers,write_customers,read_product_reviews,read_discounts,write_discounts,read_locations,write_online_store_navigation,write_publications"
+scopes = "read_products,write_products,read_content,write_content,read_files,read_orders,write_draft_orders,read_customers,write_customers,read_product_reviews,read_discounts,write_discounts,read_locations,read_publications,write_online_store_navigation,write_publications"
 
 [webhooks]
 api_version = "2026-07"

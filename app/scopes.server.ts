@@ -40,6 +40,8 @@
  *   read_discounts             — discount reads
  *   write_discounts            — `discountCodeBasicCreate`
  *   read_locations             — the inventory location picker
+ *   read_publications          — finding the online store publication to
+ *                                publish products to
  *   write_online_store_navigation — `urlRedirectCreate` / `urlRedirectUpdate`
  *   write_publications          — `publishablePublish` (publishes imported
  *                                products/collections to the online store)
@@ -62,6 +64,7 @@ export const REQUIRED_SCOPES = [
   "read_discounts",
   "write_discounts",
   "read_locations",
+  "read_publications",
   "write_online_store_navigation",
   "write_publications",
 ] as const;
@@ -103,11 +106,9 @@ export const WRITE_SCOPE_READ_ACCESS: Record<string, string[]> = {
   write_draft_orders: [],
   // URL redirects have no read scope.
   write_online_store_navigation: [],
-  // Publications: this write scope grants read access to the same resource, but
-  // the app itself never requests a `read_publications` scope (it only writes),
-  // so the entry is empty — the verify script rejects implications naming
-  // scopes the app does not request.
-  write_publications: [],
+  // Publications: `write_publications` grants read access to publications,
+  // which the app needs to find the online store publication ID.
+  write_publications: ["read_publications"],
 };
 
 /**

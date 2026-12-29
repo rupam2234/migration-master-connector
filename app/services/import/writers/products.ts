@@ -144,6 +144,13 @@ const PUBLISHABLE_PUBLISH = `#graphql
     }
   }`;
 
+const PUBLICATIONS_QUERY = `#graphql
+  query Publications($first: Int!) {
+    publications(first: $first) {
+      nodes { id }
+    }
+  }`;
+
 const IMAGE_MIME_TYPES: Record<string, string> = {
   jpg: "image/jpeg",
   jpeg: "image/jpeg",
@@ -943,10 +950,20 @@ async function publishProduct(
   admin: { graphql: (query: string, options?: { variables?: Record<string, unknown> }) => Promise<Response> },
   productId: string,
 ): Promise<string | null> {
-  const ONLINE_STORE_PUBLICATION_ID = "gid://shopify/Publication/0";
+  // Find the store's online store publication. `gid://shopify/Publication/0`
+  // is not a valid ID — we must look up the real one first.
+  const { json: pubJson } = await shopifyGraphql(admin, PUBLICATIONS_QUERY, {
+    first: 1,
+  });
+  const publicationId =
+    pubJson?.data?.publications?.nodes?.[0]?.id ?? null;
+  if (!publicationId) {
+    return "No publications found on this store — cannot publish product.";
+  }
+
   const { json } = await shopifyGraphql(admin, PUBLISHABLE_PUBLISH, {
     id: productId,
-    input: [{ publicationId: ONLINE_STORE_PUBLICATION_ID }],
+    input: [{ publicationId }],
   });
   const body = json as {
     data?: {
