@@ -147,7 +147,10 @@ const PUBLISHABLE_PUBLISH = `#graphql
 const PUBLICATIONS_QUERY = `#graphql
   query Publications($first: Int!) {
     publications(first: $first) {
-      nodes { id }
+      nodes {
+        id
+        name
+      }
     }
   }`;
 
@@ -951,12 +954,26 @@ async function publishProduct(
   productId: string,
 ): Promise<string | null> {
   // Find the store's online store publication. `gid://shopify/Publication/0`
-  // is not a valid ID — we must look up the real one first.
+  // is not a valid ID — we must look up the real one first. Shopify returns
+  // publications in an arbitrary order, so the first node is not guaranteed
+  // to be the online store — match it by name instead, falling back to the
+  // first publication only if the store has none named "Online Store".
   const { json: pubJson } = await shopifyGraphql(admin, PUBLICATIONS_QUERY, {
-    first: 1,
+    first: 100,
   });
-  const publicationId =
-    pubJson?.data?.publications?.nodes?.[0]?.id ?? null;
+  const pubBody = pubJson as {
+    data?: {
+      publications?: {
+        nodes?: Array<{ id: string; name?: string | null } | null> | null;
+      } | null;
+    };
+    errors?: Array<{ message?: string }>;
+  };
+  const publications = pubBody.data?.publications?.nodes ?? [];
+  const onlineStore = publications.find(
+    (node) => node && String(node.name ?? "").trim().toLowerCase() === "online store",
+  );
+  const publicationId = onlineStore?.id ?? publications[0]?.id ?? null;
   if (!publicationId) {
     return "No publications found on this store — cannot publish product.";
   }
