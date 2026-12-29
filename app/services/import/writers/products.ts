@@ -990,7 +990,7 @@ export const productWriter: ResourceWriter = {
     const handle = text(payload.handle);
     if (handle) {
       const { json } = await shopifyGraphql(admin, PRODUCT_BY_HANDLE, {
-        query: `handle:${handle}`,
+        handle,
       });
       const body = json as {
         data?: { productByHandle?: { id: string } | null };
