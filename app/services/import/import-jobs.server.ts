@@ -342,18 +342,25 @@ async function importItemWithWriter(
     }
 
     const result = await writer.write(context, resolution.existingId);
+    // A `blocked` result is a source-data problem (missing source quantity,
+    // shared parent inventory) rather than a transient Shopify failure. It is
+    // marked FAILED so the tick loop does not retry it indefinitely; the
+    // merchant corrects the source and re-submits the affected inventory
+    // operation. The product creation result is preserved via recordMapping.
+    const status = result.blocked
+      ? "FAILED"
+      : !result.complete
+        ? STATUS_VERIFYING
+        : resolution.created
+          ? "SUCCEEDED"
+          : "UPDATED";
     await db.importItem.update({
       where: { id: item.id },
       data: {
-        // A resource that is still outstanding (media Shopify is processing)
-        // must not be declared finished, or the repair that would fix it is
-        // ruled out on the next run.
-        status: !result.complete
-          ? STATUS_VERIFYING
-          : resolution.created
-            ? "SUCCEEDED"
-            : "UPDATED",
-        stage: result.complete ? "DONE" : STAGE.DONE,
+        status,
+        // A blocked item is not outstanding work the tick can repair; VERIFYING
+        // would cause infinite retries of an unchangeable source-data problem.
+        stage: STAGE.DONE,
         shopifyId: result.shopifyId,
         error: result.warning ?? null,
         ...(result.images

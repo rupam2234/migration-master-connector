@@ -78,6 +78,15 @@ export type ImportWriteResult = {
   images?: { expected: number; attached: number; pending?: number };
   /** False while work is still outstanding and must be reconciled. */
   complete: boolean;
+  /**
+   * True when the item cannot proceed because of a source-data problem rather
+   * than a transient Shopify failure (for example, a tracked WooCommerce item
+   * whose source stock quantity is missing, or shared parent-managed inventory
+   * that Shopify's variant model cannot represent). The item is marked FAILED
+   * instead of VERIFYING so it is not retried indefinitely; the merchant
+   * corrects the source and re-submits the affected inventory operation.
+   */
+  blocked?: boolean;
 };
 
 /**

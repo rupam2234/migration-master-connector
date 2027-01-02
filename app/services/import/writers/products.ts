@@ -154,6 +154,38 @@ const PUBLICATIONS_QUERY = `#graphql
     }
   }`;
 
+/**
+ * Reads the actual Shopify inventory state after a product is created or
+ * updated, so Migration Master can independently confirm that inventory landed
+ * at the merchant-selected location instead of assuming the mutation worked.
+ *
+ * `inventoryLevels` is read per variant and matched to the expected location.
+ * `inventoryQuantity` on the variant is deliberately not relied on alone: it is
+ * an aggregate that does not identify which location holds the stock.
+ */
+const PRODUCT_INVENTORY = `#graphql
+  query VerifyProductInventory($id: ID!) {
+    product(id: $id) {
+      id
+      variants(first: 100) {
+        nodes {
+          id
+          sku
+          inventoryItem {
+            tracked
+            inventoryLevels(first: 10) {
+              nodes {
+                location { id }
+                quantities(names: ["available"]) { name quantity }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
 const IMAGE_MIME_TYPES: Record<string, string> = {
   jpg: "image/jpeg",
   jpeg: "image/jpeg",
@@ -241,6 +273,241 @@ function inventoryQuantitiesInput(
       { locationId, name: "available", quantity: Math.round(quantity) },
     ],
   };
+}
+
+/**
+ * What a variant's inventory should look like in Shopify after import, derived
+ * from the normalised WooCommerce payload. This is the single source of truth
+ * for both building the productSet input and for verifying what actually landed.
+ *
+ * Safety rules (see MILESTONES-1 inventory requirements):
+ *  * A variant is tracked only when WooCommerce explicitly manages its stock
+ *    (`manage_stock === true`). "parent" / unspecified is never treated as true.
+ *  * A tracked variant with a missing or non-numeric quantity is never assigned
+ *    an invented quantity — it is left unset and reported so it is not marked
+ *    fully migrated.
+ *  * Parent-managed (shared-pool) inventory is never duplicated across variants
+ *    and never divided between them. Variants are left untracked and the shared
+ *    pool is reported as PARTIAL fidelity.
+ */
+type ExpectedVariantInventory = {
+  sku: string;
+  /** True only when WooCommerce explicitly manages this item's stock. */
+  tracked: boolean;
+  /** Numeric quantity when tracked and known; null when unknown. */
+  quantity: number | null;
+  /** True when this variant inherits shared parent-managed inventory. */
+  parentManaged: boolean;
+  /** Human-readable warning when this item's inventory cannot be safely set. */
+  warning: string | null;
+};
+
+type InventoryPlan = {
+  locationId: string;
+  variants: ExpectedVariantInventory[];
+  warnings: string[];
+};
+
+function inventoryEntry(variant: Record<string, unknown>): {
+  manageStock: boolean;
+  stockQuantity: unknown;
+  manageStockSource: string;
+  sku: string;
+} {
+  return {
+    manageStock: variant.manageStock === true,
+    stockQuantity: variant.stockQuantity,
+    manageStockSource: text(variant.manageStockSource),
+    sku: text(variant.sku),
+  };
+}
+
+/**
+ * Classifies one source variant into its intended Shopify inventory state.
+ * Shared by `productInput` (to build the mutation) and the post-import
+ * verification (to confirm what actually landed), so the two can never drift.
+ */
+function classifyInventory(
+  entry: ReturnType<typeof inventoryEntry>,
+): ExpectedVariantInventory {
+  const { manageStock, stockQuantity, manageStockSource, sku } = entry;
+  const tracked = manageStock === true;
+  const quantity = numberOrNull(stockQuantity);
+  const parentManaged =
+    manageStockSource === "inherits-parent" || manageStockSource === "unspecified";
+  const warning =
+    tracked && quantity === null
+      ? `Tracked item "${sku || "(default)"}" has no stock quantity. Shopify inventory is left unset (0 available) because Migration Master does not invent stock. Correct the stock in WooCommerce and retry.`
+      : null;
+  return { sku, tracked, quantity, parentManaged, warning };
+}
+
+/**
+ * Computes the full inventory plan for a product payload: the merchant-selected
+ * location, the expected per-variant inventory state, and any warnings about
+ * inventory that cannot be represented safely in Shopify.
+ */
+function expectedInventory(payload: Record<string, unknown>): InventoryPlan {
+  const variants = Array.isArray(payload.variants) ? payload.variants : [];
+  const locationId = text(payload.inventoryLocationId);
+  const warnings: string[] = [];
+  const plan: ExpectedVariantInventory[] = [];
+
+  // A simple product carries its stock on the parent record rather than on a
+  // variant, so treat it as a single default variant for inventory purposes.
+  const entries =
+    variants.length === 0
+      ? [
+          {
+            ...payload,
+            manageStock: payload.manageStock,
+            stockQuantity: payload.stockQuantity,
+            manageStockSource: payload.manageStockSource,
+            sku: payload.sku,
+          },
+        ]
+      : variants;
+
+  for (const variant of entries) {
+    const entry = inventoryEntry(variant);
+    const classified = classifyInventory(entry);
+
+    if (!locationId && classified.tracked) {
+      warnings.push(
+        `No inventory location is selected for "${classified.sku || "(default)"}"; stock cannot be assigned to Shopify.`,
+      );
+    }
+    if (classified.parentManaged) {
+      warnings.push(
+        `Variant "${classified.sku || "(default)"}" uses shared parent-managed WooCommerce inventory. Shopify variants cannot share a stock pool, so the variant is left untracked and the shared quantity is not duplicated or divided.`,
+      );
+    }
+    if (classified.warning) warnings.push(classified.warning);
+
+    plan.push(classified);
+  }
+
+  return { locationId, variants: plan, warnings };
+}
+
+type InventoryVerification = {
+  ok: boolean;
+  warning: string | null;
+  matched: number;
+  total: number;
+};
+
+/**
+ * Compares the actual Shopify inventory state against the expected plan and
+ * reports whether every tracked variant holds the expected quantity at the
+ * merchant-selected location.
+ *
+ * A product is only considered fully migrated when the inventory that Shopify
+ * actually exposes matches what the source required. A mismatch here is an
+ * inventory assignment failure, so the caller must not mark the item complete.
+ */
+async function verifyProductInventory(
+  admin: { graphql: (query: string, options?: { variables?: Record<string, unknown> }) => Promise<Response> },
+  productId: string,
+  expectedVariants: ExpectedVariantInventory[],
+  locationId: string,
+): Promise<InventoryVerification> {
+  const { json } = await shopifyGraphql(admin, PRODUCT_INVENTORY, { id: productId });
+  const body = json as {
+    data?: {
+      product?: {
+        id: string | null;
+        variants?: {
+          nodes?: Array<{
+            id: string;
+            sku: string | null;
+            inventoryItem?: {
+              tracked: boolean | null;
+              inventoryLevels?: {
+                nodes?: Array<{
+                  location?: { id: string | null } | null;
+                  quantities?: Array<{ name: string | null; quantity: number | null } | null> | null;
+                } | null> | null;
+              } | null;
+            } | null;
+          } | null> | null;
+        } | null;
+      } | null;
+    };
+    errors?: Array<{ message?: string }>;
+  };
+
+  if (body.errors?.length || !body.data?.product) {
+    return {
+      ok: false,
+      warning: `Could not read Shopify inventory for product ${productId}: ${body.errors?.[0]?.message ?? "product not found"}`,
+      matched: 0,
+      total: expectedVariants.length,
+    };
+  }
+
+  const actual = (body.data.product.variants?.nodes ?? [])
+    .filter((node): node is Extract<typeof node, object> => node !== null)
+    .map((node) => {
+      const levels = node.inventoryItem?.inventoryLevels?.nodes ?? [];
+      const atLocation = locationId
+        ? levels.find((level) => level?.location?.id === locationId)
+        : levels[0];
+      const available =
+        atLocation?.quantities?.find((q) => q?.name === "available")?.quantity ??
+        null;
+      return {
+        id: node.id,
+        sku: node.sku ?? null,
+        tracked: node.inventoryItem?.tracked === true,
+        available,
+      };
+    });
+
+  const mismatches: string[] = [];
+  let matched = 0;
+
+  for (const expected of expectedVariants) {
+    // Match by index where possible, falling back to SKU, so re-written products
+    // are compared against the variant they were created from.
+    const index = expectedVariants.indexOf(expected);
+    const actualVariant = actual[index] ?? actual.find((a) => a.sku === expected.sku) ?? null;
+
+    if (!actualVariant) {
+      mismatches.push(
+        `Variant "${expected.sku}" was not found in Shopify after import.`,
+      );
+      continue;
+    }
+
+    const trackingOk = actualVariant.tracked === expected.tracked;
+    let quantityOk = true;
+
+    if (expected.tracked && expected.quantity !== null) {
+      quantityOk = actualVariant.available === expected.quantity;
+    } else if (expected.tracked && expected.quantity === null) {
+      // We deliberately did not assign a quantity (refusing to invent stock),
+      // so we cannot confirm any stock exists. That is an inventory gap.
+      quantityOk = false;
+    }
+
+    if (trackingOk && quantityOk) {
+      matched += 1;
+    } else {
+      mismatches.push(
+        `Variant "${expected.sku}": expected tracked=${expected.tracked}` +
+          ` quantity=${expected.quantity ?? "(unset)"}, ` +
+          `got tracked=${actualVariant.tracked} available=${actualVariant.available ?? "(unset)"}.`,
+      );
+    }
+  }
+
+  const ok = mismatches.length === 0;
+  const warning = ok
+    ? null
+    : `Inventory assignment failed for product ${productId}: ${mismatches.join(" ")}. Correct the source stock and retry the import.`;
+
+  return { ok, warning, matched, total: expectedVariants.length };
 }
 
 function metafieldKey(value: string): string {
@@ -1104,6 +1371,32 @@ export const productWriter: ResourceWriter = {
       productHandle = body.data?.product?.handle || productHandle;
     }
 
+    // Independently verify the inventory Shopify actually exposed before the
+    // product is treated as fully migrated. The productSet input may be valid
+    // and yet leave zero stock (missing location, missing quantity, etc.).
+    const plan = expectedInventory(payload);
+    const inventory = await verifyProductInventory(
+      admin,
+      productId,
+      plan.variants,
+      plan.locationId,
+    );
+
+    // Source-data inventory problems are not transient Shopify failures:
+    //  * a tracked variant whose source stock quantity is missing (we refuse to
+    //    invent stock)
+    //  * shared parent-managed inventory (intentionally not represented in
+    //    Shopify's variant model)
+    // Both make the item incomplete and blocked (terminal, not retried).
+    const hasMissingSourceQty = plan.variants.some(
+      (v) => v.tracked && v.quantity === null
+    );
+    const hasParentManaged = plan.variants.some((v) => v.parentManaged);
+    const sourceDataProblem = hasMissingSourceQty || hasParentManaged;
+
+    const inventoryOk = sourceDataProblem ? false : inventory.ok;
+    const blocked = sourceDataProblem;
+
     const images = await ensureProductImages(admin, productId, payload);
     await setStage("MEDIA");
     await setImages(images.expected, images.attached);
@@ -1142,6 +1435,8 @@ export const productWriter: ResourceWriter = {
       collectionError,
       publishError,
       redirectError,
+      ...plan.warnings,
+      inventory.warning,
     ]
       .filter(Boolean)
       .join(" | ") || null;
@@ -1152,12 +1447,19 @@ export const productWriter: ResourceWriter = {
       images.attached + images.pending < images.expected;
     const awaitingMedia = !mediaMissing && images.pending > 0;
 
-    await recordMapping(item.externalId, productId, !mediaIncomplete);
+    // complete is false when media is outstanding OR inventory could not be
+    // confirmed at the expected quantity/location. Source-data inventory
+    // problems (missing quantity, shared parent inventory) are blocked:
+    // terminal rather than retried indefinitely.
+    const complete = !mediaMissing && !awaitingMedia && inventoryOk;
+
+    await recordMapping(item.externalId, productId, complete);
 
     return {
       shopifyId: productId,
       created,
-      complete: !mediaMissing && !awaitingMedia,
+      complete,
+      blocked,
       warning,
       images: {
         expected: images.expected,
@@ -1174,19 +1476,49 @@ export const productWriter: ResourceWriter = {
     const images = await ensureProductImages(admin, shopifyId, payload);
     await setImages(images.expected, images.attached);
 
+    // Re-verify inventory on the settled product so an item left in VERIFYING
+    // can complete once the underlying stock issue is resolved.
+    const plan = expectedInventory(payload);
+    const inventory = await verifyProductInventory(
+      admin,
+      shopifyId,
+      plan.variants,
+      plan.locationId,
+    );
+
+    // Source-data inventory problems are blocked even on reconcile: they are
+    // not transient Shopify failures and must not be retried indefinitely.
+    const hasMissingSourceQty = plan.variants.some(
+      (v) => v.tracked && v.quantity === null
+    );
+    const hasParentManaged = plan.variants.some((v) => v.parentManaged);
+    const sourceDataProblem = hasMissingSourceQty || hasParentManaged;
+
+    const inventoryOk = sourceDataProblem ? false : inventory.ok;
+    const blocked = sourceDataProblem;
+
     const mediaMissing =
       images.expected > 0 && images.attached === 0 && images.pending === 0;
     const mediaIncomplete =
       images.attached + images.pending < images.expected;
     const awaitingMedia = !mediaMissing && images.pending > 0;
 
-    await recordMapping(item.externalId, shopifyId, !mediaIncomplete);
+    const complete = !mediaMissing && !awaitingMedia && inventoryOk;
+
+    await recordMapping(item.externalId, shopifyId, complete);
 
     return {
       shopifyId,
       created: false,
-      complete: !mediaMissing && !awaitingMedia,
-      warning: images.error,
+      complete,
+      blocked,
+      warning: [
+        images.error,
+        ...plan.warnings,
+        inventory.warning,
+      ]
+        .filter(Boolean)
+        .join(" | ") || null,
       images: {
         expected: images.expected,
         attached: images.attached,
@@ -1221,5 +1553,9 @@ export const __testing = {
   productMetafields,
   metafieldKey,
   productInput,
+  expectedInventory,
+  verifyProductInventory,
+  inventoryQuantitiesInput,
+  classifyInventory,
 };
 
