@@ -15,6 +15,66 @@ function checksum(value: Record<string, unknown>): string {
 }
 
 /**
+ * Custom error for idempotency key conflicts (HTTP 409).
+ * Thrown when the same idempotency key is reused with a different payload.
+ */
+export class IdempotencyConflictError extends Error {
+  statusCode = 409;
+  constructor(message: string) {
+    super(message);
+    this.name = "IdempotencyConflictError";
+  }
+}
+
+/**
+ * Canonical serialization for deterministic hashing.
+ * Object keys are sorted recursively; array order is preserved.
+ * Null, undefined, booleans, numbers, and strings are serialized stably.
+ */
+export function canonicalValue(value: unknown): string {
+  if (value === null || value === undefined) return "null";
+  if (typeof value === "boolean") return value ? "true" : "false";
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return "null";
+    return String(value);
+  }
+  if (typeof value === "string") return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    return "[" + value.map(canonicalValue).join(",") + "]";
+  }
+  if (typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    const keys = Object.keys(obj).sort();
+    return (
+      "{" +
+      keys.map((k) => JSON.stringify(k) + ":" + canonicalValue(obj[k])).join(",") +
+      "}"
+    );
+  }
+  return String(value);
+}
+
+/**
+ * Computes a SHA-256 payload hash from the actual received job-creation payload.
+ * The connector computes this independently — it never trusts a client-supplied hash.
+ * Includes connection ID, shop, resource, external IDs, and complete item payloads.
+ */
+export function computePayloadHash(input: {
+  resource: string;
+  connectionId: string;
+  shop: string;
+  items: Array<{ externalId: string; payload: unknown }>;
+}): string {
+  const canonical = {
+    resource: input.resource,
+    connectionId: input.connectionId,
+    shop: input.shop,
+    items: input.items.map((i) => ({ externalId: i.externalId, payload: i.payload })),
+  };
+  return crypto.createHash("sha256").update(canonicalValue(canonical)).digest("hex");
+}
+
+/**
  * Upserts the external-id → Shopify-id mapping for an item. Called as soon as
  * the Shopify resource exists, and again when the item settles, so a failure in
  * any later stage still leaves a product that the next run can find and repair.
@@ -62,28 +122,115 @@ async function recordResourceMapping(
 export async function createImportJob(input: {
   connection: ChannelCredential;
   resource: string;
+  idempotencyKey?: string;
   items: Array<{ externalId: string; payload: Record<string, unknown> }>;
-}) {
+}): Promise<{ job: Prisma.ImportJobGetPayload<{ include: { items: true } }>; created: boolean }> {
   const externalIds = input.items.map((item) => item.externalId);
   if (new Set(externalIds).size !== externalIds.length) {
     throw new Error("Duplicate external IDs are not allowed in one import job");
   }
 
-  return db.importJob.create({
-    data: {
-      connectionId: input.connection.connectionId,
-      shop: input.connection.shopDomain,
-      resource: input.resource,
-      totalItems: input.items.length,
-      items: {
-        create: input.items.map((item) => ({
+  // Legacy path: no idempotency key — create a new job every time.
+  if (!input.idempotencyKey) {
+    const job = await db.importJob.create({
+      data: {
+        connectionId: input.connection.connectionId,
+        shop: input.connection.shopDomain,
+        resource: input.resource,
+        totalItems: input.items.length,
+        items: {
+          create: input.items.map((item) => ({
+            externalId: item.externalId,
+            payload: item.payload as Prisma.InputJsonValue,
+          })),
+        },
+      },
+      include: { items: { orderBy: { createdAt: "asc" } } },
+    });
+    return { job, created: true };
+  }
+
+  // Validate idempotency key length.
+  if (input.idempotencyKey.length > 255) {
+    throw new Error("Idempotency key must not exceed 255 characters");
+  }
+
+  // Compute canonical payload hash from the ACTUAL received payload.
+  const computedHash = computePayloadHash({
+    resource: input.resource,
+    connectionId: input.connection.connectionId,
+    shop: input.connection.shopDomain,
+    items: input.items.map((i) => ({ externalId: i.externalId, payload: i.payload })),
+  });
+
+  // Atomic: insert job + all items in one database transaction.
+  // ON CONFLICT matches the partial unique index on (connectionId, idempotencyKey)
+  // WHERE idempotencyKey IS NOT NULL.
+  const result = await db.$transaction(async (tx) => {
+    const created = await tx.$queryRawUnsafe<{ id: string }[]>(`
+      INSERT INTO "shopify"."ImportJob"
+        ("connectionId", "shop", "resource", "totalItems", "status",
+         "idempotencyKey", "idempotencyPayloadHash", "createdAt", "updatedAt")
+      VALUES ($1, $2, $3, $4, 'QUEUED', $5, $6, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      ON CONFLICT ("connectionId", "idempotencyKey") DO NOTHING
+      RETURNING "id"
+    `,
+      input.connection.connectionId,
+      input.connection.shopDomain,
+      input.resource,
+      input.items.length,
+      input.idempotencyKey,
+      computedHash,
+    );
+
+    if (created.length > 0) {
+      const jobId = created[0].id;
+      // Create all ImportItems in the same transaction.
+      await tx.importItem.createMany({
+        data: input.items.map((item) => ({
+          jobId,
           externalId: item.externalId,
           payload: item.payload as Prisma.InputJsonValue,
         })),
-      },
+      });
+      return { jobId, created: true };
+    }
+
+    return { jobId: null as string | null, created: false };
+  });
+
+  if (result.created) {
+    if (!result.jobId) throw new Error("Created import job has no ID");
+    const job = await db.importJob.findUnique({
+      where: { id: result.jobId },
+      include: { items: { orderBy: { createdAt: "asc" } } },
+    });
+    if (!job) throw new Error("Created import job not found");
+    return { job, created: true };
+  }
+
+  // Conflict: retrieve the existing job and its items.
+  const existing = await db.importJob.findFirst({
+    where: {
+      connectionId: input.connection.connectionId,
+      idempotencyKey: input.idempotencyKey,
     },
     include: { items: { orderBy: { createdAt: "asc" } } },
   });
+
+  if (!existing) {
+    throw new Error("Idempotency key conflict but no existing job found");
+  }
+
+  // Same key + same computed hash → return existing job.
+  if (existing.idempotencyPayloadHash === computedHash) {
+    return { job: existing, created: false };
+  }
+
+  // Same key + different computed hash → HTTP 409.
+  throw new IdempotencyConflictError(
+    "Idempotency key reused with a different payload",
+  );
 }
 
 /**

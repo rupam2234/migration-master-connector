@@ -1,7 +1,7 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import db from "../db.server";
 import { mmErrorResponse, verifyMmRequest } from "../services/auth/verify-mm-request.server";
-import { createImportJob, getImportJob } from "../services/import/import-jobs.server";
+import { createImportJob, IdempotencyConflictError, getImportJob } from "../services/import/import-jobs.server";
 import { isSupportedImportResource } from "../services/import/resource-registry";
 
 function json(data: unknown, status = 200): Response {
@@ -16,7 +16,11 @@ export async function action({ request }: ActionFunctionArgs) {
   const verification = await verifyMmRequest(request);
   if (!verification.ok) return mmErrorResponse(verification);
 
-  let body: { resource?: string; items?: Array<{ externalId: string; payload: Record<string, unknown> }> };
+  let body: {
+    resource?: string;
+    items?: Array<{ externalId: string; payload: Record<string, unknown> }>;
+    idempotencyKey?: string;
+  };
   try {
     body = JSON.parse(bodyText) as typeof body;
   } catch {
@@ -29,13 +33,18 @@ export async function action({ request }: ActionFunctionArgs) {
   }
 
   try {
-    const job = await createImportJob({
+    const { job, created } = await createImportJob({
       connection: verification.connection,
       resource,
+      idempotencyKey: body.idempotencyKey,
       items: body.items,
     });
-    return json({ job }, 201);
+    const status = created ? 201 : 200;
+    return json({ job, created }, status);
   } catch (error) {
+    if (error instanceof IdempotencyConflictError) {
+      return json({ error: { code: "IDEMPOTENCY_CONFLICT", message: error.message } }, 409);
+    }
     console.error("create import job failed", error);
     return json({ error: { code: "IMPORT_JOB_CREATE_FAILED", message: "Unable to create import job" } }, 500);
   }

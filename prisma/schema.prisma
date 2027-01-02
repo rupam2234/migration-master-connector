@@ -22,6 +22,8 @@ model ImportJob {
   skipped      Int           @default(0)
   updated      Int           @default(0)
   error        String?
+  idempotencyKey         String?   @db.Text
+  idempotencyPayloadHash String?   @db.Text
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
   items        ImportItem[]
@@ -29,6 +31,11 @@ model ImportJob {
   @@index([connectionId, createdAt])
   @@index([shop, status])
   @@schema("shopify")
+  // Unique enforcement for (connectionId, idempotencyKey) is at the
+  // database level via the partial unique index
+  // "ImportJob_idempotencyKey_key" on ("connectionId", "idempotencyKey")
+  // WHERE "idempotencyKey" IS NOT NULL. Prisma cannot express partial
+  // unique indexes; the DDL migration 0004 is the authoritative constraint.
 }
 
 model ImportItem {
